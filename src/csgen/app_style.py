@@ -78,10 +78,18 @@ def driver_rgba(driver: str, alpha: int = 255) -> list[int]:
     return rgba(driver_colour(driver), alpha)
 
 
+# deck.gl tooltip: `text`, not `html`, so the `tip` column (which carries user-supplied ids) is set as
+# text and can never be parsed as markup. white-space keeps the tips' line breaks.
+MAP_TOOLTIP = {"text": "{tip}", "style": {
+    "background": SURFACE, "color": TEXT, "border": f"1px solid {LINE}", "fontFamily": MONO,
+    "fontSize": "11px", "lineHeight": "1.45", "padding": "6px 8px", "whiteSpace": "pre-line"}}
+
+
 # ---------------------------------------------------------------- CSS (only what theming cannot do)
 CSS = f"""<style>
-/* Streamlit chrome: toolbar, deploy button, menu, decoration bar, footer */
-[data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stAppDeployButton"],
+/* Streamlit chrome: toolbar actions, deploy button, menu, decoration bar, footer. The toolbar itself
+   stays: it holds the button that reopens a collapsed sidebar. */
+[data-testid="stToolbarActions"], [data-testid="stDecoration"], [data-testid="stAppDeployButton"],
 [data-testid="stMainMenu"], footer {{ display: none !important; }}
 header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 [data-testid="stMainBlockContainer"] {{ max-width: 100%; padding: 1.1rem 1.75rem 2rem 1.75rem; }}
@@ -89,7 +97,9 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 [data-testid="stSidebarUserContent"] {{ padding: 1.1rem 1.1rem 2rem 1.1rem; }}
 [data-testid="stSidebarHeader"] {{ height: 0; padding: 0; min-height: 0; }}
 [data-testid="stSidebarCollapseButton"] {{ position: absolute; top: .9rem; right: .6rem; z-index: 2; }}
-[data-testid="stExpandSidebarButton"] {{ position: fixed; top: .9rem; left: .6rem; z-index: 999990; }}
+[data-testid="stExpandSidebarButton"] {{ position: fixed; top: .95rem; left: .8rem; z-index: 999990; }}
+/* sidebar collapsed: make room for its reopen button beside the title */
+.stApp:has([data-testid="stExpandSidebarButton"]) [data-testid="stMainBlockContainer"] {{ padding-left: 3.4rem; }}
 
 /* figures in monospace: slider values and ticks, number inputs, tables */
 [data-testid="stSliderThumbValue"], [data-testid="stSliderTickBarMin"], [data-testid="stSliderTickBarMax"],

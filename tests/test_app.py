@@ -197,3 +197,15 @@ def test_zero_flight_run_shows_no_traffic_state():
     at.button(key="generate").click().run()
     assert not at.exception and not at.error
     assert _shown(at, "no_traffic") and _shown(at, "stats")
+
+
+def test_autorun_respects_the_hosted_cap(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "2")
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.query_params["autorun"] = "1"
+    at.query_params["preset"] = "dense_ordered"
+    at.run()
+    assert not at.exception
+    assert len(at.error) == 1 and "csgen generate dense_ordered" in at.error[0].value
+    assert "generated" not in at.session_state and not _shown(at, "stats")

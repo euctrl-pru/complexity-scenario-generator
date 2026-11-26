@@ -121,9 +121,7 @@ def _map(airspace: Airspace, layers: list[pdk.Layer]) -> None:
     st.container(key="scope").pydeck_chart(
         pdk.Deck(layers=_scope_layers(airspace) + layers, initial_view_state=_view(airspace),
                  map_provider="carto", map_style=sty.BLANK_MAP_STYLE,  # no basemap tiles: a bare scope
-                 tooltip={"html": "{tip}", "style": {
-                     "background": sty.SURFACE, "color": sty.TEXT, "border": f"1px solid {sty.LINE}",
-                     "fontFamily": sty.MONO, "fontSize": "11px", "padding": "6px 8px"}}),
+                 tooltip=sty.MAP_TOOLTIP),
         height=MAP_HEIGHT, key="map",
     )
 
@@ -136,17 +134,13 @@ def _traffic_layers(generated: Generated, t, t_s: float, fl_range) -> tuple[list
     hotspots["glow"] = [sty.driver_rgba(d, 60) for d in hotspots["driver"]]
     hotspots["text_colour"] = [sty.driver_rgba(d, 255 if a else 150) for d, a in
                                zip(hotspots["driver"], hotspots["active"])]
-    hotspots["tip"] = [f"<b>{lbl}</b><br>FL{lo}–FL{hi} · intensity {i:.2f}" + ("" if a else " · inactive")
-                       for lbl, lo, hi, i, a in zip(hotspots["label"], hotspots["fl_min"], hotspots["fl_max"],
-                                                    hotspots["intensity"], hotspots["active"])]
+    hotspots["tip"] = app_view.hotspot_tips(hotspots)
     active = hotspots[hotspots["active"]]
 
     paths = app_view.paths_frame(generated.points, t, fl_range)
     positions = app_view.with_leaders(
         app_view.positions_frame(run.trajectories, t, fl_range, sample_s=plan.options.sample_s), seconds=LEADER_S)
-    positions["tip"] = [f"<b>{c}</b> {ty}<br>FL{fl:03d} · {gs} kt · {trk:03.0f}°<br>{b}" for c, ty, fl, gs, trk, b in
-                        zip(positions["callsign"], positions["typecode"], positions["fl"],
-                            positions["groundspeed"], positions["track"], positions["block_id"])]
+    positions["tip"] = app_view.aircraft_tips(positions)
     positions["tag"] = [f"{c} {fl:03d}" for c, fl in zip(positions["callsign"], positions["fl"])]
     positions["pos"] = [[x, y] for x, y in zip(positions["longitude"], positions["latitude"])]
     positions["lead"] = [[x, y] for x, y in zip(positions["lead_lon"], positions["lead_lat"])]

@@ -249,3 +249,22 @@ def test_declutter_drops_tags_that_would_overlap():
     # the second aircraft is 0.1 px from the first; the others are 50+ px away vertically or 100 px east
     assert keep.tolist() == [True, False, True, True]
     assert app_view.declutter(pos.iloc[:0], px_per_deg=100).empty
+
+
+def test_tooltips_are_plain_text_with_user_values_verbatim(crossing_run):
+    # the map shows tips through deck.gl's text tooltip (app_style.MAP_TOOLTIP), so they carry no markup
+    # of their own and user text stays verbatim: escaping it would show "&lt;" to the user
+    plan = crossing_run.plan
+    h = plan.hotspots[0]
+    evil_id = "<img src=x onerror=alert(1)>"
+    evil = dataclasses.replace(plan, hotspots=[dataclasses.replace(h, id=evil_id)])
+    hs = app_view.hotspot_frame(evil, h.t_start, _band(crossing_run))
+    tip = app_view.hotspot_tips(hs).iloc[0]
+    assert tip.startswith(evil_id + " / crossing\n") and f"FL{h.fl_min}–FL{h.fl_max}" in tip
+    assert "<b>" not in tip and "<br>" not in tip
+
+    pos = app_view.positions_frame(crossing_run.trajectories, _at(crossing_run, 10), _band(crossing_run)).head(2)
+    pos["block_id"] = "<script>x</script>"
+    tips = app_view.aircraft_tips(pos)
+    assert all(t.startswith(c) and t.endswith("\n<script>x</script>") for t, c in zip(tips, pos["callsign"]))
+    assert app_view.aircraft_tips(pos.iloc[:0]).empty and app_view.hotspot_tips(hs.iloc[:0]).empty

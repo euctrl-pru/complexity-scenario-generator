@@ -24,7 +24,9 @@ def test_driver_rgba_uses_the_first_driver_and_falls_back_for_unknown():
 
 def test_css_is_non_empty_and_hides_streamlit_chrome():
     assert app_style.CSS.strip().startswith("<style>")
-    assert "stToolbar" in app_style.CSS and app_style.ACCENT in app_style.CSS
+    assert "stMainMenu" in app_style.CSS and "stAppDeployButton" in app_style.CSS and app_style.ACCENT in app_style.CSS
+    # the toolbar itself must stay visible: it holds the button that reopens a collapsed sidebar
+    assert '[data-testid="stToolbar"]' not in app_style.CSS
 
 
 def test_html_helpers_escape_text():
@@ -38,3 +40,8 @@ def test_app_style_does_not_import_streamlit():
     code = "import sys, csgen.app_style; print('streamlit' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "False"
+
+
+def test_map_tooltip_is_a_text_sink():
+    # deck.gl sets `text` tooltips as text; an `html` template would parse the tip column as markup
+    assert app_style.MAP_TOOLTIP["text"] == "{tip}" and "html" not in app_style.MAP_TOOLTIP

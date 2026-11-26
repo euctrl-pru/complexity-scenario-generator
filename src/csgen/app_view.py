@@ -183,6 +183,30 @@ def hotspot_frame(plan: Plan, t_s: float, fl_range: tuple[int, int]) -> pd.DataF
                                        "active", "polygon", "label_at"])
 
 
+def hotspot_tips(hotspots: pd.DataFrame) -> pd.Series:
+    """Map tooltip per `hotspot_frame` row, as plain text with line breaks.
+
+    Plain text on purpose: the map shows it through deck.gl's `text` tooltip (set as text, never parsed as
+    HTML), so user-supplied ids cannot inject markup and need no escaping.
+    """
+    tips = [
+        f"{lbl}\nFL{int(lo)}–FL{int(hi)} · intensity {float(i):.2f}" + ("" if a else " · inactive")
+        for lbl, lo, hi, i, a in zip(hotspots["label"], hotspots["fl_min"], hotspots["fl_max"],
+                                     hotspots["intensity"], hotspots["active"])
+    ]
+    return pd.Series(tips, index=hotspots.index, dtype=object)
+
+
+def aircraft_tips(positions: pd.DataFrame) -> pd.Series:
+    """Map tooltip per `positions_frame` row, as plain text with line breaks (see `hotspot_tips`)."""
+    tips = [
+        f"{c}  {ty}\nFL{int(fl):03d} · {int(gs)} kt · {float(trk):03.0f}°\n{b}"
+        for c, ty, fl, gs, trk, b in zip(positions["callsign"], positions["typecode"], positions["fl"],
+                                         positions["groundspeed"], positions["track"], positions["block_id"])
+    ]
+    return pd.Series(tips, index=positions.index, dtype=object)
+
+
 def hotspot_table(plan: Plan) -> pd.DataFrame:
     def clock(t_s: float) -> str:
         return (plan.options.start_time + timedelta(seconds=t_s)).strftime("%H:%M")
