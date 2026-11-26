@@ -1,0 +1,164 @@
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+
+from csgen.geo import destination, distance_nm
+from csgen.model import Airspace, Flight, Options, Plan, RoutePoint
+from csgen.scenario import to_commands
+from csgen.sim import CONFLICT_COLUMNS, TRAJ_COLUMNS, SimError, run_scn, simulate
+
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+CENTER = (50.0, 5.0)
+
+
+def make_plan(flights, duration_s, seed=0, **options):
+    airspace = Airspace.rectangle(CENTER, 200, 200, 200, 400)
+    return Plan("t", seed, airspace, duration_s, flights, [], [], Options(**options))
+
+
+def eastbound(callsign="STR001", t_entry=0.0, lon0=4.0, block_id="s"):
+    route = [RoutePoint(50.0, lon0, fl=350, mach=0.78), RoutePoint(50.0, lon0 + 1.5)]
+    return Flight(callsign, "A320", t_entry, route, block_id)
+
+
+def head_on_pair(gap_nm):
+    half = gap_nm / 2
+    w = destination(*CENTER, 270, half)
+    e = destination(*CENTER, 90, half)
+    w_far = destination(*CENTER, 90, half + 20)
+    e_far = destination(*CENTER, 270, half + 20)
+    a = Flight("HDB001", "A320", 0.0, [RoutePoint(*e, fl=350, mach=0.78), RoutePoint(*e_far)], "b")
+    b = Flight("HDA001", "A320", 0.0, [RoutePoint(*w, fl=350, mach=0.78), RoutePoint(*w_far)], "a")
+    return [a, b]
+
+
+def test_trajectory_columns_units_and_sampling():
+    res = simulate(make_plan([eastbound()], duration_s=600))
+    assert list(res.trajectories.columns) == TRAJ_COLUMNS
+    assert list(res.conflicts.columns) == CONFLICT_COLUMNS
+    df = res.trajectories
+    assert df.altitude.iloc[0] == pytest.approx(35000, abs=50)
+    assert 400 < df.groundspeed.iloc[0] < 500
+    assert df.timestamp.diff().dropna().dt.total_seconds().eq(5).all()
+    assert str(df.timestamp.dt.tz) == "UTC"
+    assert df.timestamp.iloc[0] == pd.Timestamp(T0) and df.timestamp.iloc[-1] == pd.Timestamp(T0) + pd.Timedelta(600, "s")
+    assert df.track.iloc[-1] == pytest.approx(90, abs=2)
+    assert df.vertical_rate.abs().max() < 1
+    assert (df.typecode == "A320").all() and (df.flight_id == df.callsign).all()
+    assert (df.block_id == "s").all()
+    assert df.latitude.iloc[0] == pytest.approx(50.0) and df.longitude.iloc[0] == pytest.approx(4.0)
+
+
+def test_sample_interval_coarser_than_step():
+    plan = make_plan([eastbound()], duration_s=120, sample_s=30)
+    df = simulate(plan).trajectories
+    assert df.timestamp.diff().dropna().dt.total_seconds().eq(30).all() and len(df) == 5
+
+
+def test_icao24_by_first_appearance_and_block_ids():
+    plan = make_plan([eastbound("LAT001", 30.0, block_id="x"), eastbound("ERL001", 0.0, 4.2, "y")], 60)
+    df = simulate(plan).trajectories
+    first = df.drop_duplicates("callsign").set_index("callsign")
+    assert first.icao24.to_dict() == {"ERL001": "c50000", "LAT001": "c50001"}
+    assert first.block_id.to_dict() == {"ERL001": "y", "LAT001": "x"}
+
+
+def test_timed_creation_and_deletion():
+    f = eastbound(t_entry=60.0)
+    f.route[1] = RoutePoint(50.0, 4.3)  # short route: planned end well inside the run
+    plan = make_plan([f], duration_s=900)
+    (t_del,) = [t for t, c in to_commands(plan) if c.startswith("DEL")]
+    assert t_del < 900
+    secs = (simulate(plan).trajectories.timestamp - pd.Timestamp(T0)).dt.total_seconds()
+    assert secs.min() == 60
+    assert secs.max() < t_del and secs.max() >= t_del - 5
+
+
+def test_aircraft_follows_route():
+    p0 = (50.0, 4.0)
+    p1 = destination(*p0, 90, 30)
+    p2 = destination(*p1, 60, 30)  # 30 degree turn at p1
+    route = [RoutePoint(*p0, fl=350, mach=0.78), RoutePoint(*p1), RoutePoint(*p2)]
+    df = simulate(make_plan([Flight("RTE001", "A320", 0.0, route, "r")], duration_s=600)).trajectories
+
+    def closest(p):
+        return min(distance_nm(*p, la, lo) for la, lo in zip(df.latitude, df.longitude))
+
+    assert closest(p1) < 2
+    assert closest(p2) < 2
+
+
+def test_level_change_along_route():
+    route = [RoutePoint(50.0, 4.0, fl=350, mach=0.78), RoutePoint(50.0, 4.5, fl=310), RoutePoint(50.0, 6.0)]
+    df = simulate(make_plan([Flight("DSC001", "A320", 0.0, route, "d")], duration_s=600)).trajectories
+    assert df.vertical_rate.min() < -500
+    assert df.altitude.iloc[-1] == pytest.approx(31000, abs=100)
+
+
+def test_head_on_pair_reports_conflict_then_los():
+    res = simulate(make_plan(head_on_pair(40), duration_s=300))
+    c = res.conflicts
+    assert set(c.kind) == {"conflict", "los"}
+    assert (c.callsign_a < c.callsign_b).all()
+    assert set(zip(c.callsign_a, c.callsign_b)) == {("HDA001", "HDB001")}
+    assert c[c.kind == "conflict"].timestamp.min() < c[c.kind == "los"].timestamp.min()
+    assert str(c.timestamp.dt.tz) == "UTC"
+
+
+def test_resolution_avoids_los_in_head_on():
+    res = simulate(make_plan(head_on_pair(60), duration_s=400, resolution=True))
+    assert (res.conflicts.kind == "conflict").any()
+    assert not (res.conflicts.kind == "los").any()
+
+
+def test_rejected_command_raises_simerror():
+    with pytest.raises(SimError) as e:
+        run_scn("00:00:00.00>CRE A1 A320 50 4 90 FL350 280\n", duration_s=10, start_time=T0)
+    assert "airspeed" in e.value.message and "CRE A1" in e.value.command
+
+
+def test_later_rejected_command_raises_simerror():
+    scn = "00:00:00.00>CRE A1 A320 50 4 90 FL350 M0.78\n00:00:20.00>LNAV NOPE ON\n"
+    with pytest.raises(SimError) as e:
+        run_scn(scn, duration_s=60, start_time=T0)
+    assert e.value.command == "LNAV NOPE ON"
+
+
+def test_adapter_is_quiet(capfd):
+    simulate(make_plan(head_on_pair(40), duration_s=60))
+    with pytest.raises(SimError):
+        run_scn("00:00:00.00>FOO\n", duration_s=10, start_time=T0)
+    out, err = capfd.readouterr()
+    assert out == "" and err == ""
+
+
+def test_progress_reported_about_once_per_minute():
+    seen = []
+    simulate(make_plan([eastbound()], duration_s=300), progress=seen.append)
+    assert seen == sorted(seen) and seen[-1] == 1.0
+    assert 5 <= len(seen) <= 7
+
+
+def test_same_seed_identical_trajectories():
+    plan = make_plan(head_on_pair(40), duration_s=300, seed=3)
+    a, b = simulate(plan), simulate(plan)
+    pd.testing.assert_frame_equal(a.trajectories, b.trajectories)
+    pd.testing.assert_frame_equal(a.conflicts, b.conflicts)
+
+
+def test_empty_scenario_returns_empty_frames_with_columns():
+    res = run_scn("", duration_s=10, start_time=T0)
+    assert res.trajectories.empty and list(res.trajectories.columns) == TRAJ_COLUMNS
+    assert res.conflicts.empty and list(res.conflicts.columns) == CONFLICT_COLUMNS
+
+
+def test_block_id_empty_without_block_of():
+    res = run_scn("00:00:00.00>CRE A1 A320 50 4 90 FL350 M0.78\n", duration_s=10, start_time=T0)
+    assert (res.trajectories.block_id == "").all() and len(res.trajectories) == 3
+
+
+def test_invalid_scenario_line_raises_simerror():
+    with pytest.raises(SimError) as e:
+        run_scn("00:00:00.00 CRE A1 A320 50 4 90 FL350 M0.78\n", duration_s=10, start_time=T0)
+    assert e.value.command == "00:00:00.00 CRE A1 A320 50 4 90 FL350 M0.78"
