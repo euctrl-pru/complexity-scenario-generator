@@ -36,6 +36,8 @@ class Ctx:
     duration_s: float
     rng: np.random.Generator
     wind: Wind | None
+    # Burst size each block's bunched streams actually got (the smallest over its streams).
+    effective_burst: dict[str, int] = field(default_factory=dict)
     _prefixes: dict[str, str] = field(default_factory=dict, repr=False)
     _counters: dict[str, int] = field(default_factory=dict, repr=False)
     _issued: set[str] = field(default_factory=set, repr=False)

@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from csgen import geo
-from csgen.blocks.stream import ref_times, stream_spacing
+from csgen.blocks.stream import note_burst, ref_times, stream_spacing
 from csgen.compose import Ctx
 from csgen.config import BlockBase, ConfigError, effective_intensity
 from csgen.model import Hotspot, RoutePoint
@@ -70,6 +70,7 @@ def window_ref_times(
     is dropped."""
     t0, t1 = active_window(block, ctx)
     spacing, burst = stream_spacing(block, ctx)
+    note_burst(block, ctx, spacing, rate_per_h, t1 - t0, burst)
     t = t0 + ref_times(rate_per_h, t1 - t0, spacing, burst, ctx.rng, field=f"{block.id}.{field}") + phase_s
     return t[t < t1]
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Callable, Literal
 
 import numpy as np
 import shapely
@@ -43,7 +43,7 @@ ON_LINE_TOL_NM = 0.5
 @dataclass(frozen=True)
 class TypeSpeed:
     """A type's cruise speed as a CAS/Mach schedule: below the crossover level it flies `cas_kt`, above it
-    `mach` (whichever gives the lower true airspeed), and it is kept at or below `max_fl`.
+    `mach` (whichever gives the lower true airspeed); it is not given to a flight above `max_fl`.
 
     Verified in minisky 0.0.2, which caps CAS at each type's en-route maximum (A320 317 kt, B77W 330 kt):
     M0.78 / M0.84 alone would not be flown at FL250. The AT76 holds 220 kt CAS at FL250 (322 kt
@@ -169,16 +169,29 @@ def _validate_turn(cfg: ScenarioConfig, block: BlockBase, m: TurnConfig, where: 
 
 # --- application ----------------------------------------------------------------------------------------
 
+BUILD_TIME = ("bunching", "turn")  # shape the block's streams; labelled after the flight-changing ones
+LEVEL_BAND_GAP_FL = 20  # flights whose levels are this close or closer share one labelled level band
+
+
 def apply_modifiers(block_cfg: BlockBase, out: BlockOutput, ctx: Ctx) -> BlockOutput:
-    """Apply the block's modifiers in order (drawing from ctx.rng) and label their effect."""
+    """Apply the block's modifiers and label their effect.
+
+    The flight-changing modifiers (fleet_mix, wrong_level, nonconformance) run in their listed order,
+    drawing from ctx.rng; the build-time ones (bunching, turn) acted when the block was built and are
+    labelled last, on the final flights, so their labels do not depend on the list order.
+    """
     own = out.hotspots
     flights = list(out.flights)
     added: list[Hotspot] = []
-    for m in block_cfg.modifiers:
+    mods = [m for m in block_cfg.modifiers if m.type not in BUILD_TIME]
+    mods += [m for m in block_cfg.modifiers if m.type in BUILD_TIME]
+    for m in mods:
         intensity = effective_intensity(ctx.cfg, m)
+        before = {f.callsign: f for f in flights}
         flights, hotspots, params = _APPLY[m.type](block_cfg, m, intensity, flights, ctx)
+        _drop_moved_callsigns(own + added, before, flights)
         if not hotspots:
-            continue  # nothing changed: no driver, no label
+            continue  # nothing to label: no driver, no hotspot
         for h in own:
             if m.type not in h.drivers:
                 h.drivers.append(m.type)
@@ -187,9 +200,25 @@ def apply_modifiers(block_cfg: BlockBase, out: BlockOutput, ctx: Ctx) -> BlockOu
     return BlockOutput(flights, own + added)
 
 
+def _drop_moved_callsigns(hotspots: list[Hotspot], before: dict[str, Flight], after: list[Flight]) -> None:
+    """Take flights whose levels changed out of the hotspots whose level band they no longer touch."""
+    moved = {f.callsign: f for f in after if before.get(f.callsign) is not None
+             and _levels(before[f.callsign]) != _levels(f)}
+    if not moved:
+        return
+    for h in hotspots:
+        out = [cs for cs in h.callsigns if cs in moved
+               and not any(h.fl_min <= fl <= h.fl_max for fl in _levels(moved[cs]))]
+        if out:
+            h.callsigns = [cs for cs in h.callsigns if cs not in out]
+            h.params["n_moved_out"] = h.params.get("n_moved_out", 0) + len(out)
+
+
 def _choose(n: int, share: float, ctx: Ctx) -> np.ndarray:
-    """round(share * n) distinct indices out of n, sorted."""
+    """round(share * n) distinct indices out of n, sorted; at least one when share > 0 and n >= 2."""
     k = int(round(share * n))
+    if share > 0 and n >= 2:
+        k = max(1, k)
     if k <= 0:
         return np.zeros(0, dtype=int)
     return np.sort(ctx.rng.choice(n, size=k, replace=False))
@@ -199,12 +228,15 @@ def _levels(f: Flight) -> list[int]:
     return [p.fl for p in f.route if p.fl is not None]
 
 
-def _with_level(route: list[RoutePoint], fl: int) -> list[RoutePoint]:
-    """The route flown level at `fl` (no level changes, so no commanded vertical rates)."""
-    return [replace(p, fl=None if p.fl is None else fl, vs_fpm=None) for p in route]
+def _schedule(f: Flight) -> tuple:
+    """The speeds a flight is commanded along its route."""
+    return tuple((p.mach, p.cas_kt) for p in f.route if p.mach is not None or p.cas_kt is not None)
 
 
 def _fleet_mix(block, m: FleetMixConfig, intensity, flights, ctx):
+    """Replace a share of the flights' types. A type that cannot fly a flight's level (above its ceiling)
+    is skipped for that flight, which keeps its type: moving it to another level would put traffic where the
+    block plans none."""
     share = m.share_at(intensity)
     chosen = _choose(len(flights), share, ctx)
     if len(chosen) == 0:
@@ -212,19 +244,17 @@ def _fleet_mix(block, m: FleetMixConfig, intensity, flights, ctx):
     names = list(m.types)
     weights = np.array([m.types[n] for n in names], dtype=float)
     drawn = ctx.rng.choice(len(names), size=len(chosen), p=weights / weights.sum())
-    a = ctx.airspace
     flights = list(flights)
     replaced: dict[str, str] = {}
+    skipped: dict[str, str] = {}
     for idx, k in zip(chosen, drawn):
         f, name = flights[idx], names[k]
         spec = TYPE_SPEED[name]
-        route = f.route
         if max(_levels(f)) > spec.max_fl:
-            if not a.fl_min <= spec.max_fl <= a.fl_max:
-                continue  # the type cannot fly this flight's level inside the airspace: keep its type
-            route = _with_level(route, spec.max_fl)
-        new_route, fl = [], route[0].fl
-        for p in route:
+            skipped[f.callsign] = name
+            continue
+        new_route, fl = [], f.route[0].fl
+        for p in f.route:
             fl = fl if p.fl is None else p.fl
             if p.mach is not None or p.cas_kt is not None:
                 mach, cas = spec.at(fl)
@@ -232,10 +262,15 @@ def _fleet_mix(block, m: FleetMixConfig, intensity, flights, ctx):
             new_route.append(p)
         flights[idx] = replace(f, typecode=name, route=new_route)
         replaced[f.callsign] = name
+    params = {"type": m.type, "share": share, "achieved_share": len(replaced) / len(flights),
+              "types": dict(m.types), "replaced": replaced, "skipped_above_ceiling": skipped}
     if not replaced:
-        return flights, [], {}
-    params = {"type": m.type, "share": share, "types": dict(m.types), "replaced": replaced}
-    hotspots = _corridor_hotspots(block, m, intensity, ctx, flights, [f.route for f in flights], params)
+        return flights, [], params
+
+    def mixed(band: list[Flight]) -> bool:  # a level band where everyone flies one speed has no speed mix
+        return len({_schedule(f) for f in band}) > 1
+
+    hotspots = _corridor_hotspots(block, m, intensity, ctx, flights, lambda f: [f.route], params, keep=mixed)
     return flights, hotspots, params
 
 
@@ -253,44 +288,50 @@ def _wrong_level(block, m: WrongLevelConfig, intensity, flights, ctx):
             continue  # already at the edge of the airspace band
         flights[idx] = replace(f, route=route)
         shifted.append(flights[idx])
+    params = {"type": m.type, "share": share, "achieved_share": len(shifted) / len(flights) if flights else 0.0,
+              "offset_fl": m.offset_fl, "shifted": [f.callsign for f in shifted]}
     if not shifted:
-        return flights, [], {}
-    params = {"type": m.type, "share": share, "offset_fl": m.offset_fl,
-              "shifted": [f.callsign for f in shifted]}
-    hotspots = _corridor_hotspots(block, m, intensity, ctx, shifted, [f.route for f in shifted], params)
+        return flights, [], params
+    hotspots = _corridor_hotspots(block, m, intensity, ctx, shifted, lambda f: [f.route], params)
     return flights, hotspots, params
 
 
 def _bunching(block, m: BunchingConfig, intensity, flights, ctx):
-    # The block already built its streams bunched (`stream_spacing`); here only the label is added.
-    burst = m.burst_size(intensity)
+    # The block already built its streams bunched (`stream_spacing`); here only the label is added, with the
+    # burst its streams actually got (reduced where bursts would overlap).
+    burst = min(ctx.effective_burst.get(block.id, 1), m.burst_size(intensity))
     if burst <= 1 or not flights:
         return flights, [], {}
-    params = {"type": m.type, "burst": burst}
-    hotspots = _corridor_hotspots(block, m, intensity, ctx, flights, [f.route for f in flights], params)
+    params = {"type": m.type, "burst": burst, "requested_burst": m.burst_size(intensity)}
+    hotspots = _corridor_hotspots(block, m, intensity, ctx, flights, lambda f: [f.route], params)
     return flights, hotspots, params
 
 
 def _turn(block, m: TurnConfig, intensity, flights, ctx):
-    # The block already built its route with the turn (`stream_turn`); label the flights that fly it.
+    """Label the flights whose planned route turns at `at`: a disc at `at` of radius 10 NM plus the largest
+    distance a flight's flown turn point was moved from it (non-conformance)."""
     angle = m.turn_angle(intensity)
     if angle == 0:
         return flights, [], {}
     lat, lon = geo.to_latlon(ctx.airspace.center, *m.at)
-    passes, turning = [], []
+    passes, turning, moved = [], [], [0.0]
     for f in flights:
-        hit = [i for i, p in enumerate(f.route) if geo.distance_nm(p.lat, p.lon, lat, lon) < 1e-3]
-        if hit and 0 < hit[0] < len(f.route) - 1:
+        planned = f.planned_route or f.route
+        hit = [i for i, p in enumerate(planned) if geo.distance_nm(p.lat, p.lon, lat, lon) < 1e-3]
+        if hit and 0 < hit[0] < len(planned) - 1 and len(planned) == len(f.route):
+            flown = f.route[hit[0]]
+            moved.append(geo.distance_nm(flown.lat, flown.lon, lat, lon))
             passes.append(route_times(f.route, ctx.wind, f.t_entry)[hit[0]])
             turning.append(f)
     if not turning:
         return flights, [], {}
-    params = {"type": m.type, "at": list(m.at), "angle": angle, "radius_nm": TURN_RADIUS_NM}
-    margin = max(HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM * TURN_RADIUS_NM)
+    radius = max(TURN_RADIUS_NM, TURN_RADIUS_NM + max(moved))
+    params = {"type": m.type, "at": list(m.at), "angle": angle, "radius_nm": radius}
+    margin = max(HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM * radius)
     levels = [fl for f in turning for fl in _levels(f)]
     hotspot = Hotspot(
         id=f"{block.id}.{m.type}", block_id=block.id, drivers=[m.type],
-        polygon=geo.disc(lat, lon, TURN_RADIUS_NM),
+        polygon=geo.disc(lat, lon, radius),
         fl_min=min(levels) - HOTSPOT_FL_MARGIN, fl_max=max(levels) + HOTSPOT_FL_MARGIN,
         t_start=max(0.0, min(passes) - margin), t_end=min(ctx.duration_s, max(passes) + margin),
         intensity=intensity, params=params, callsigns=[f.callsign for f in turning],
@@ -318,8 +359,7 @@ def _nonconformance(block, m: NonConformanceConfig, intensity, flights, ctx):
         t_entry = f.t_entry if f.t_entry <= 0 else max(0.0, f.t_entry + dt)
         out.append(replace(f, route=route, t_entry=t_entry, planned_route=f.planned_route or f.route))
     params = {"type": m.type, "lateral_sigma_nm": lateral, "time_sigma_s": timing}
-    routes = [f.route for f in out] + [f.planned_route for f in out]
-    hotspots = _corridor_hotspots(block, m, intensity, ctx, out, routes, params)
+    hotspots = _corridor_hotspots(block, m, intensity, ctx, out, lambda f: [f.route, f.planned_route], params)
     return out, hotspots, params
 
 
@@ -340,38 +380,60 @@ _APPLY = {
 
 # --- labels ---------------------------------------------------------------------------------------------
 
+def _level_bands(flights: list[Flight]) -> list[list[Flight]]:
+    """Flights grouped into contiguous level bands: a flight joins a band when its lowest level is at most
+    LEVEL_BAND_GAP_FL above the band's highest. Largest band first, then lowest."""
+    spans = sorted(((min(_levels(f)), max(_levels(f)), i) for i, f in enumerate(flights)))
+    bands: list[list[int]] = []
+    top = None
+    for lo, hi, i in spans:
+        if top is None or lo - top > LEVEL_BAND_GAP_FL:
+            bands.append([])
+            top = hi
+        bands[-1].append(i)
+        top = max(top, hi)
+    bands.sort(key=lambda b: (-len(b), min(_levels(flights[b[0]]))))
+    return [[flights[i] for i in sorted(b)] for b in bands]
+
+
 def _corridor_hotspots(
     block: BlockBase, m: ModifierConfig, intensity: float, ctx: Ctx, flights: list[Flight],
-    routes: list[list[RoutePoint]], params: dict,
+    routes_of: Callable[[Flight], list[list[RoutePoint]]], params: dict,
+    keep: Callable[[list[Flight]], bool] | None = None,
 ) -> list[Hotspot]:
-    """Hotspot `<block id>.<type>` over the 5 NM corridors of `routes` clipped to the airspace, levels of
-    `flights` +/- 10, from their first entry to their last exit. A corridor union that falls apart (routes
-    that never meet) gives one hotspot per part, suffixed `.2`, `.3`, ... with the flights that fly it."""
-    corridors: dict[tuple, Polygon] = {}
-    for r in routes:
-        key = tuple((round(p.lat, 6), round(p.lon, 6)) for p in r)
-        if key not in corridors:
-            corridors[key] = geo.corridor([(p.lat, p.lon) for p in r], CORRIDOR_HALF_WIDTH_NM)
-    area = shapely.union_all(list(corridors.values())).intersection(ctx.airspace.polygon)
-    parts = sorted((g for g in getattr(area, "geoms", [area]) if isinstance(g, Polygon) and not g.is_empty),
-                   key=lambda g: -g.area)
+    """Hotspots `<block id>.<type>`, `.2`, `.3`, ...: one per contiguous level band of `flights` (and per
+    part, when the band's corridor union falls apart), over the 5 NM corridors of `routes_of(flight)` clipped
+    to the airspace, at the band's levels +/- 10, from its flights' first entry to their last exit. Bands
+    for which `keep` is false are left out."""
     hotspots = []
-    for n, part in enumerate(parts, start=1):
-        mine = flights if len(parts) == 1 else [f for f in flights if _flies_through(f, part)]
-        if not mine:
+    for band in _level_bands(flights):
+        if keep is not None and not keep(band):
             continue
-        levels = [fl for f in mine for fl in _levels(f)]
-        hotspots.append(Hotspot(
-            id=f"{block.id}.{m.type}" + ("" if n == 1 else f".{n}"), block_id=block.id, drivers=[m.type],
-            polygon=part, fl_min=min(levels) - HOTSPOT_FL_MARGIN, fl_max=max(levels) + HOTSPOT_FL_MARGIN,
-            t_start=max(0.0, min(f.t_entry for f in mine)),
-            t_end=min(ctx.duration_s, max(t_end(f, ctx.wind) for f in mine)),
-            intensity=intensity, params=params, callsigns=[f.callsign for f in mine],
-        ))
+        corridors: dict[tuple, Polygon] = {}
+        for f in band:
+            for r in routes_of(f):
+                key = tuple((round(p.lat, 6), round(p.lon, 6)) for p in r)
+                if key not in corridors:
+                    corridors[key] = geo.corridor([(p.lat, p.lon) for p in r], CORRIDOR_HALF_WIDTH_NM)
+        area = shapely.union_all(list(corridors.values())).intersection(ctx.airspace.polygon)
+        parts = sorted((g for g in getattr(area, "geoms", [area]) if isinstance(g, Polygon) and not g.is_empty),
+                       key=lambda g: -g.area)
+        for part in parts:
+            mine = band if len(parts) == 1 else [f for f in band if _flies_through(f, part)]
+            if not mine:
+                continue
+            levels = [fl for f in mine for fl in _levels(f)]
+            n = len(hotspots) + 1
+            hotspots.append(Hotspot(
+                id=f"{block.id}.{m.type}" + ("" if n == 1 else f".{n}"), block_id=block.id, drivers=[m.type],
+                polygon=part, fl_min=min(levels) - HOTSPOT_FL_MARGIN, fl_max=max(levels) + HOTSPOT_FL_MARGIN,
+                t_start=max(0.0, min(f.t_entry for f in mine)),
+                t_end=min(ctx.duration_s, max(t_end(f, ctx.wind) for f in mine)),
+                intensity=intensity, params=dict(params), callsigns=[f.callsign for f in mine],
+            ))
     return hotspots
 
 
 def _flies_through(f: Flight, part: Polygon) -> bool:
     line = shapely.LineString([(p.lon, p.lat) for p in f.route])
     return part.intersects(line)
-

@@ -158,19 +158,44 @@ def test_fleet_mix_replaces_the_lerped_share(intensity, share):
 
 
 def test_fleet_mix_at76_flies_220_kt_cas_at_fl250():
-    plan = plan_of(stream([{"type": "fleet_mix", "share": 1.0, "types": {"AT76": 1}}]))
-    assert {f.typecode for f in plan.flights} == {"AT76"}
-    for f in plan.flights:
+    plan = plan_of(stream([{"type": "fleet_mix", "share": 0.5, "types": {"AT76": 1}}], fl=250))
+    at76 = [f for f in plan.flights if f.typecode == "AT76"]
+    assert len(at76) == round(0.5 * len(plan.flights))
+    for f in at76:
         assert (f.route[0].cas_kt, f.route[0].mach) == (220, None)
-        assert {p.fl for p in f.route} == {250}  # moved down from FL350, inside the FL245-FL410 band
-    assert (plan.hotspots[0].fl_min, plan.hotspots[0].fl_max) == (240, 260)
+        assert {p.fl for p in f.route} == {250}
+    (h,) = plan.hotspots
+    assert (h.fl_min, h.fl_max) == (240, 260)
 
 
-def test_fleet_mix_at76_keeps_the_type_when_fl250_is_outside_the_band():
-    plan = plan_of(stream([{"type": "fleet_mix", "share": 1.0, "types": {"AT76": 1}}]),
-                   airspace={"fl_min": 300})
-    assert {f.typecode for f in plan.flights} == {"A320"}
-    assert plan.hotspots == []
+def test_fleet_mix_skips_a_type_above_its_ceiling_and_says_so():
+    plan = plan_of(stream([{"type": "fleet_mix", "share": 1.0}], fl=350))  # AT76 ceiling FL250
+    n = len(plan.flights)
+    assert {f.typecode for f in plan.flights} == {"A320", "B77W"}
+    assert {p.fl for f in plan.flights for p in f.route} == {350}
+    (h,) = plan.hotspots
+    p = h.params
+    assert set(p["skipped_above_ceiling"].values()) == {"AT76"}
+    assert len(p["replaced"]) + len(p["skipped_above_ceiling"]) == n
+    assert p["share"] == 1.0
+    assert p["achieved_share"] == pytest.approx(len(p["replaced"]) / n) and p["achieved_share"] < 1.0
+
+
+def test_fleet_mix_labels_each_level_band_that_has_a_speed_mix():
+    plan = plan_of(crossing([{"type": "fleet_mix", "share": 0.5, "types": {"B77W": 1}}], fl=290, fl_b=350))
+    hs = {h.id: h for h in plan.hotspots if h.id != "x"}
+    assert set(hs) == {"x.fleet_mix", "x.fleet_mix.2"}
+    by_band = {(h.fl_min, h.fl_max): set(h.callsigns) for h in hs.values()}
+    assert set(by_band) == {(280, 300), (340, 360)}
+    for (lo, hi), callsigns in by_band.items():
+        assert callsigns == {f.callsign for f in plan.flights if lo < f.route[0].fl < hi}
+
+
+def test_fleet_mix_band_with_one_speed_is_not_labelled():
+    plan = plan_of(stream([{"type": "fleet_mix", "share": 1.0, "types": {"AT76": 1}}], fl=250,
+                          label_density=True))
+    assert {f.typecode for f in plan.flights} == {"AT76"}
+    assert [h.id for h in plan.hotspots] == ["s:density"] and plan.hotspots[0].drivers == ["density"]
 
 
 def test_fleet_mix_jets_fly_cas_below_their_crossover_and_mach_above():
@@ -199,6 +224,29 @@ def test_wrong_level_never_leaves_the_airspace_band(fl, offset):
     assert levels == {410 if offset > 0 else 245}
 
 
+def test_wrong_level_takes_moved_flights_out_of_the_blocks_level_band():
+    plan = plan_of(crossing([{"type": "wrong_level", "share": 0.5, "offset_fl": 30}]))
+    x = hotspot(plan, "x")
+    moved = {f.callsign for f in plan.flights if f.route[0].fl == 380}
+    assert moved and not moved & set(x.callsigns)
+    assert x.params["n_moved_out"] == len(moved)
+    assert set(x.callsigns) == {f.callsign for f in plan.flights} - moved
+
+
+def test_a_small_positive_share_affects_at_least_one_flight():
+    plan = plan_of(stream([{"type": "wrong_level", "share": 0.01}]))
+    (h,) = plan.hotspots
+    assert len(h.callsigns) == 1
+    assert h.params["share"] == 0.01 and h.params["achieved_share"] == pytest.approx(1 / len(plan.flights))
+
+
+def test_wrong_level_with_every_flight_at_the_band_edge_adds_no_label():
+    plan = plan_of(stream([{"type": "wrong_level", "share": 1.0, "offset_fl": 10}], fl=400),
+                   stream(id="t", through=[0, 30], fl=410, modifiers=[{"type": "wrong_level", "share": 1.0}]))
+    assert [h.id for h in plan.hotspots] == ["s.wrong_level"]
+    assert hotspot(plan, "s.wrong_level").params["achieved_share"] == 1.0
+
+
 # --- bunching --------------------------------------------------------------------------------------------
 
 def test_bunching_bursts_of_the_lerped_size_at_the_same_rate():
@@ -215,9 +263,21 @@ def test_bunching_bursts_of_the_lerped_size_at_the_same_rate():
 
 def test_bunching_applies_to_every_stream_of_a_block():
     plan = plan_of(crossing([{"type": "bunching", "burst": 4}]))
-    assert hotspot(plan, "x").params["modifiers"] == [{"type": "bunching", "burst": 4}]
+    assert hotspot(plan, "x").params["modifiers"] == [{"type": "bunching", "burst": 4, "requested_burst": 4}]
     base = plan_of(crossing())
     assert [f.t_entry for f in plan.flights] != [f.t_entry for f in base.flights]
+
+
+def test_bunching_records_the_burst_the_streams_actually_got():
+    # 60/h over 2000 s: bursts of 8 would overlap, the streams get bursts of 3.
+    plan = plan_of(stream([{"type": "bunching", "burst": 8}], rate_per_h=60), duration_min=2000 / 60)
+    (h,) = plan.hotspots
+    assert (h.params["burst"], h.params["requested_burst"]) == (3, 8)
+
+
+def test_bunching_reduced_to_single_aircraft_adds_no_label():
+    plan = plan_of(stream([{"type": "bunching", "burst": 4}], rate_per_h=70, label_density=True))
+    assert [h.id for h in plan.hotspots] == ["s:density"] and plan.hotspots[0].drivers == ["density"]
 
 
 # --- turn ------------------------------------------------------------------------------------------------
@@ -263,6 +323,29 @@ def test_turned_density_label_follows_the_turned_route():
     density = hotspot(plan, "s:density")
     lat, lon = geo.to_latlon(CENTER, 20, -60)
     assert density.polygon.contains(Point(lon, lat))
+
+
+def test_turn_label_does_not_depend_on_the_order_of_the_modifiers():
+    turn, nc = {"type": "turn", "at": [20, 0], "angle": 60}, {"type": "nonconformance", "intensity": 1.0}
+    a, b = plan_of(stream([nc, turn])), plan_of(stream([turn, nc]))
+
+    def labels(plan):
+        return [(h.id, h.drivers, h.polygon.wkt, h.fl_min, h.fl_max, h.t_start, h.t_end, h.callsigns)
+                for h in plan.hotspots]
+
+    assert labels(a) == labels(b) and a.flights == b.flights
+    h = hotspot(a, "s.turn")
+    assert h.params["radius_nm"] > 10
+    lat0, lon0 = geo.to_latlon(CENTER, 20, 0)
+    edge = h.polygon.exterior.coords[0]
+    assert geo.distance_nm(lat0, lon0, edge[1], edge[0]) == pytest.approx(h.params["radius_nm"], rel=0.01)
+    turning = [f for f in a.flights if f.callsign in h.callsigns]
+    assert turning
+    for f in turning:
+        i = next(i for i, p in enumerate(f.planned_route) if np.allclose(xy(p), (20, 0), atol=1e-6))
+        flown = f.route[i]
+        assert geo.distance_nm(flown.lat, flown.lon, lat0, lon0) > 0
+        assert h.polygon.contains(Point(flown.lon, flown.lat))
 
 
 # --- nonconformance --------------------------------------------------------------------------------------

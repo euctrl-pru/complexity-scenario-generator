@@ -161,9 +161,7 @@ def ref_times(
         t = np.cumsum(gaps)
         t = t[t < duration_s]
     elif spacing == "bunched":
-        burst = max(1, burst)
-        while burst > 1 and duration_s / math.ceil(n / burst) < burst * BURST_GAP_S:
-            burst -= 1
+        burst = bunched_burst(rate_per_h, duration_s, burst)
         centres = math.ceil(n / burst)
         idx = np.arange(n)
         centre_t = (idx // burst + 0.5) * (duration_s / centres)
@@ -174,11 +172,29 @@ def ref_times(
     return np.sort((t + offset_s) % duration_s) if offset_s else t
 
 
+def bunched_burst(rate_per_h: float, duration_s: float, burst: int) -> int:
+    """The burst `bunched` spacing uses: `burst`, reduced until neighbouring bursts do not overlap."""
+    n = int(round(rate_per_h * duration_s / 3600.0))
+    burst = max(1, burst)
+    while burst > 1 and duration_s / math.ceil(n / burst) < burst * BURST_GAP_S:
+        burst -= 1
+    return burst
+
+
+def note_burst(block: BlockBase, ctx: Ctx, spacing: str, rate_per_h: float, duration_s: float, burst: int) -> None:
+    """Record in ctx the burst a bunched stream of the block gets (the smallest over its streams)."""
+    if spacing != "bunched" or int(round(rate_per_h * duration_s / 3600.0)) <= 0:
+        return
+    eff = bunched_burst(rate_per_h, duration_s, burst)
+    ctx.effective_burst[block.id] = min(eff, ctx.effective_burst.get(block.id, eff))
+
+
 def default_ref_times(cfg: StreamConfig, ctx: Ctx) -> np.ndarray:
     rate = cfg.rate_per_h
     if rate is None:
         rate = lerp(cfg.rate_min, cfg.rate_max, effective_intensity(ctx.cfg, cfg))
     spacing, burst = stream_spacing(cfg, ctx)
+    note_burst(cfg, ctx, spacing, rate, ctx.duration_s, burst)
     return ref_times(rate, ctx.duration_s, spacing, burst, ctx.rng, field=f"{cfg.id}.rate_per_h")
 
 
