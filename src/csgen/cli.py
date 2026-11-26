@@ -1,0 +1,79 @@
+"""Command line: `csgen list` and `csgen generate`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from csgen.bundle import write_bundle
+from csgen.config import ConfigError, list_presets, load_config, load_preset, with_overrides
+from csgen.run import generate
+from csgen.sim import SimError
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="csgen", description="Synthetic air traffic scenarios with labelled complexity.")
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="list the built-in presets")
+    g = sub.add_parser("generate", help="generate a scenario bundle")
+    g.add_argument("source", help="preset name or path to a YAML config")
+    g.add_argument("--seed", type=int)
+    g.add_argument("--intensity", type=float, help="0..1, drives the main blocks")
+    g.add_argument("--duration-min", type=float, help="scenario duration in minutes (> 0)")
+    g.add_argument("--resolution", action=argparse.BooleanOptionalAction, default=None,
+                   help="enable or disable conflict resolution")
+    g.add_argument("--format", choices=["parquet", "csv"], default="parquet")
+    g.add_argument("--out", type=Path, help="output directory (default runs/<name>-seed<seed>)")
+    return p
+
+
+def _load(source: str):
+    if source.endswith((".yaml", ".yml")) or Path(source).is_file():
+        return load_config(Path(source))
+    return load_preset(source)
+
+
+def _progress(fraction: float) -> None:
+    sys.stderr.write(f"\rsimulating {fraction * 100:3.0f}%")
+    if fraction >= 1.0:
+        sys.stderr.write("\n")
+    sys.stderr.flush()
+
+
+def _generate(args: argparse.Namespace) -> int:
+    if args.intensity is not None and not 0.0 <= args.intensity <= 1.0:
+        raise ConfigError(f"intensity: must be within 0..1, got {args.intensity}")
+    if args.duration_min is not None and not args.duration_min > 0:
+        raise ConfigError(f"duration-min: must be greater than 0, got {args.duration_min}")
+    cfg = with_overrides(
+        _load(args.source), seed=args.seed, intensity=args.intensity,
+        duration_min=args.duration_min, resolution=args.resolution,
+    )
+    progress = _progress if sys.stderr.isatty() else None
+    run = generate(cfg, progress=progress)
+    out = args.out or Path("runs") / f"{cfg.name}-seed{cfg.seed}"
+    path = write_bundle(run, out, args.format)
+    print(f"bundle: {path}")
+    print(f"aircraft: {len(run.plan.flights)}")
+    print(f"interactions: {len(run.interactions)}")
+    for w in run.warnings:
+        print(f"warning: {w}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "list":
+        for name in list_presets():
+            print(name)
+        return 0
+    try:
+        return _generate(args)
+    except (ConfigError, SimError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

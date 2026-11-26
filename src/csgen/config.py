@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,6 @@ from csgen.geo import to_latlon
 from csgen.model import Airspace
 
 _BOUNDARY_TOL_DEG = 1e-9
-_PRESET_DIR = Path(__file__).parent / "presets"
 
 
 class ConfigError(ValueError):
@@ -104,6 +104,7 @@ class ScenarioConfig(BaseModel):
     blocks: list[SerializeAsAny[BlockBase]]
     blocked_areas: list[dict] = []  # BlockedAreaConfig arrives in a later task
     variants: dict[str, list[SerializeAsAny[BlockBase]]] | None = None
+    evidence: str | None = None  # statistic a preset's acceptance test checks
     meta: dict | None = None  # written into bundles (versions, warnings); ignored by the generator
 
     @field_validator("blocks", mode="before")
@@ -158,15 +159,19 @@ def load_config(source: str | Path | dict) -> ScenarioConfig:
         raise ConfigError(_format_errors(exc)) from exc
 
 
+def _preset_dir():
+    return resources.files("csgen") / "presets"
+
+
 def load_preset(name: str) -> ScenarioConfig:
-    path = _PRESET_DIR / f"{name}.yaml"
+    path = _preset_dir() / f"{name}.yaml"
     if not path.is_file():
         raise ConfigError(f"unknown preset {name!r} (available: {', '.join(list_presets())})")
-    return load_config(path)
+    return load_config(path.read_text(encoding="utf-8"))
 
 
 def list_presets() -> list[str]:
-    return sorted(p.stem for p in _PRESET_DIR.glob("*.yaml"))
+    return sorted(p.name.removesuffix(".yaml") for p in _preset_dir().iterdir() if p.name.endswith(".yaml"))
 
 
 def with_overrides(

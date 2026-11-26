@@ -25,7 +25,9 @@ class StreamConfig(BlockBase):
     through: tuple[float, float]
     track: float
     fl: int
-    rate_per_h: float | None = None  # None -> lerp(4, 30, intensity)
+    rate_per_h: float | None = None  # None -> lerp(rate_min, rate_max, intensity)
+    rate_min: float = 4  # used only when rate_per_h is None
+    rate_max: float = 30
     mach: float = 0.78
     cas_kt: float | None = None
     typecode: str = "A320"
@@ -90,7 +92,7 @@ def ref_times(
 def default_ref_times(cfg: StreamConfig, ctx: Ctx) -> np.ndarray:
     rate = cfg.rate_per_h
     if rate is None:
-        rate = lerp(4, 30, effective_intensity(ctx.cfg, cfg))
+        rate = lerp(cfg.rate_min, cfg.rate_max, effective_intensity(ctx.cfg, cfg))
     return ref_times(rate, ctx.duration_s, cfg.spacing, cfg.burst, ctx.rng)
 
 
