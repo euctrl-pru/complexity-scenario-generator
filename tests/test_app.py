@@ -18,6 +18,18 @@ def local_mode(monkeypatch):
     monkeypatch.delenv("CSGEN_HOSTED", raising=False)
 
 
+def _shown(at, key):
+    try:
+        at.get_by_key(key)
+    except KeyError:
+        return False
+    return True
+
+
+def _results_shown(at):
+    return all(_shown(at, k) for k in ("stats", "timeline", "legend", "scope"))
+
+
 def _app(duration_min=15):
     at = AppTest.from_file(APP, default_timeout=120).run()
     assert not at.exception
@@ -30,11 +42,11 @@ def test_app_generates_default_preset():
     at.button(key="generate").click().run()
     assert not at.exception
     assert not at.error
-    assert len(at.metric) >= 4
+    assert _results_shown(at)
     assert at.slider(key="t_min").max == 15
     # moving the time slider redraws without re-simulating and without errors
     at.slider(key="t_min").set_value(3).run()
-    assert not at.exception and len(at.metric) >= 4
+    assert not at.exception and _results_shown(at)
 
 
 def test_cap_message_when_hosted(monkeypatch):
@@ -45,7 +57,7 @@ def test_cap_message_when_hosted(monkeypatch):
     assert not at.exception
     assert len(at.error) == 1 and "csgen generate" in at.error[0].value
     assert "--seed" in at.error[0].value
-    assert len(at.metric) == 0
+    assert not _shown(at, "stats")
 
 
 # Review Focus 4
@@ -61,7 +73,7 @@ def test_bad_yaml_in_editor_shows_error_not_traceback(text):
     at.button(key="generate").click().run()
     assert not at.exception
     assert len(at.error) == 1
-    assert len(at.metric) == 0
+    assert not _shown(at, "stats")
 
 
 def test_unexpected_error_is_shown_not_raised(monkeypatch):
@@ -73,7 +85,7 @@ def test_unexpected_error_is_shown_not_raised(monkeypatch):
     at.button(key="generate").click().run()
     assert not at.exception
     assert len(at.error) == 1 and "KeyError" in at.error[0].value
-    assert len(at.metric) == 0
+    assert not _shown(at, "stats")
 
 
 def test_edited_yaml_is_used_and_controls_still_override():
@@ -141,10 +153,10 @@ def test_progress_bar_is_driven_by_the_simulation(monkeypatch):
 def test_changing_preset_clears_the_shown_run():
     at = _app()
     at.button(key="generate").click().run()
-    assert len(at.metric) >= 4
+    assert _results_shown(at)
     at.selectbox(key="preset").set_value("calm_baseline").run()
     assert not at.exception
-    assert "generated" not in at.session_state and len(at.metric) == 0
+    assert "generated" not in at.session_state and not _shown(at, "stats")
 
 
 def test_generation_lock_is_released_after_a_failed_generation(monkeypatch):
@@ -155,4 +167,33 @@ def test_generation_lock_is_released_after_a_failed_generation(monkeypatch):
     assert len(at.error) == 1 and "csgen generate" in at.error[0].value
     monkeypatch.delenv("CSGEN_HOSTED")
     at.button(key="generate").click().run(timeout=60)  # would hang if the lock were still held
-    assert not at.exception and not at.error and len(at.metric) >= 4
+    assert not at.exception and not at.error and _results_shown(at)
+
+
+def test_empty_state_shows_the_airspace_and_a_prompt():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert not at.exception and not at.error
+    assert _shown(at, "scope") and _shown(at, "empty_prompt")
+    assert not _shown(at, "stats") and not _shown(at, "timeline")
+
+
+def test_autorun_query_parameter_generates_on_first_load_only():
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.query_params["autorun"] = "1"
+    at.query_params["preset"] = "calm_baseline"
+    at.run()
+    assert not at.exception and not at.error
+    assert at.selectbox(key="preset").value == "calm_baseline"
+    assert _results_shown(at)
+    assert at.session_state["generated"].run.config.name == "calm_baseline"
+    # a later preset change clears the run and does not trigger another generation
+    at.selectbox(key="preset").set_value("dense_ordered").run()
+    assert "generated" not in at.session_state
+
+
+def test_zero_flight_run_shows_no_traffic_state():
+    at = _app()
+    at.text_area(key="yaml").set_value("name: empty\nairspace: {}\noptions: {}\nblocks: []")
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error
+    assert _shown(at, "no_traffic") and _shown(at, "stats")

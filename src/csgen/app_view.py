@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Callable, TypeVar
 
+import numpy as np
 import pandas as pd
 import yaml
 
+from csgen import geo
+
 if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module free of it
     from csgen.config import ScenarioConfig
-    from csgen.model import Plan
+    from csgen.model import Airspace, Hotspot, Plan
     from csgen.run import Run
 
 T = TypeVar("T")
 
 PATH_EVERY_S = 30
 HOTSPOT_TABLE_COLUMNS = ["id", "drivers", "FL band", "start", "end", "intensity", "aircraft"]
+TIMELINE_COLUMNS = ["id", "label", "driver", "t_start_min", "t_end_min", "intensity"]
 
 
 def _in_band(traj: pd.DataFrame, fl_range: tuple[int, int]) -> pd.Series:
@@ -66,28 +71,116 @@ def positions_frame(traj: pd.DataFrame, t: datetime, fl_range: tuple[int, int],
     recent = traj[_until(traj, t) & (traj["timestamp"] >= ts - pd.Timedelta(seconds=2 * sample_s))]
     latest = recent.sort_values("timestamp").drop_duplicates("callsign", keep="last")
     latest = latest[_in_band(latest, fl_range)]
-    out = latest[["callsign", "block_id", "typecode", "longitude", "latitude"]].copy()
+    out = latest[["callsign", "block_id", "typecode", "longitude", "latitude", "track"]].copy()
     out["fl"] = (pd.to_numeric(latest["altitude"]) / 100).round().astype(int)
     out["groundspeed"] = pd.to_numeric(latest["groundspeed"]).round().astype(int)
     return out.sort_values("callsign").reset_index(drop=True)
 
 
+def with_leaders(positions: pd.DataFrame, seconds: float = 60) -> pd.DataFrame:
+    """A copy of `positions_frame` with `lead_lon`/`lead_lat`: where each aircraft will be after `seconds`.
+
+    A radar display's speed vector, drawn from the flown track and groundspeed (display only, a
+    flat-earth step that is exact enough over a few NM).
+    """
+    out = positions.copy()
+    dist_nm = out["groundspeed"].astype(float) * seconds / 3600
+    track = np.radians(out["track"].astype(float))
+    out["lead_lat"] = out["latitude"] + dist_nm * np.cos(track) / geo.NM_PER_DEG_LAT
+    out["lead_lon"] = out["longitude"] + dist_nm * np.sin(track) / (
+        geo.NM_PER_DEG_LAT * np.cos(np.radians(out["latitude"])))
+    return out
+
+
+def declutter(positions: pd.DataFrame, px_per_deg: float, box_px: tuple[float, float] = (64, 13)) -> pd.Series:
+    """Which aircraft keep a map tag: greedily, in row order, a tag is dropped if its box overlaps a kept one.
+
+    Boxes are `box_px` (width, height) to the upper right of each aircraft at the map's initial zoom,
+    `px_per_deg` pixels per degree of longitude (latitude is scaled by 1 / cos(lat), as on the map).
+    """
+    if positions.empty:
+        return pd.Series([], dtype=bool, index=positions.index)
+    lat = positions["latitude"].to_numpy()
+    x = positions["longitude"].to_numpy() * px_per_deg
+    y = -np.degrees(np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))) * px_per_deg  # web mercator, y down
+    w, h = box_px
+    kept_x, kept_y, keep = [], [], []
+    for xi, yi in zip(x, y):
+        clash = any(abs(xi - kx) < w and abs(yi - ky) < h for kx, ky in zip(kept_x, kept_y))
+        keep.append(not clash)
+        if not clash:
+            kept_x.append(xi)
+            kept_y.append(yi)
+    return pd.Series(keep, index=positions.index)
+
+
+def range_rings(airspace: Airspace, step_nm: float = 25) -> pd.DataFrame:
+    """Closed rings every `step_nm` around the airspace centre, up to the airspace's half-extent.
+
+    `label_at` is the ring's point at bearing 135° (clear of north-south and east-west flows, and of
+    the hotspot labels that sit on north-east corners).
+    """
+    lat, lon = airspace.center
+    corners = [geo.to_local(airspace.center, plat, plon) for plon, plat in airspace.polygon.exterior.coords]
+    half = min(max(abs(x) for x, _ in corners), max(abs(y) for _, y in corners))
+    radii = [step_nm * k for k in range(1, int(round(half / step_nm, 6)) + 1)]
+    paths = [[list(c) for c in geo.disc(lat, lon, r, n=96).exterior.coords] for r in radii]
+    label_at = [list(reversed(geo.destination(lat, lon, 135, r))) for r in radii]
+    return pd.DataFrame({"radius_nm": radii, "path": paths, "label_at": label_at})
+
+
+def graticule(airspace: Airspace, step_deg: float = 1.0, extent_deg: float = 12.0) -> pd.DataFrame:
+    """Meridians and parallels every `step_deg` over `extent_deg` around the airspace: `path` per line."""
+    lat, lon = airspace.center
+    lo_lat, lo_lon = (step_deg * math.floor((v - extent_deg) / step_deg) for v in (lat, lon))
+    n = int(2 * extent_deg / step_deg) + 2
+    lats = [lo_lat + i * step_deg for i in range(n)]
+    lons = [lo_lon + i * step_deg for i in range(n)]
+    paths = [[[x, lats[0]], [x, lats[-1]]] for x in lons] + [[[lons[0], y], [lons[-1], y]] for y in lats]
+    return pd.DataFrame({"path": paths})
+
+
+def hotspot_label(h: Hotspot) -> str:
+    """The hotspot's id and every driver; just the id when it names its only driver. ASCII (map glyphs)."""
+    if h.drivers == [h.id]:
+        return h.id
+    return f"{h.id} / {' + '.join(h.drivers)}"
+
+
+def timeline_frame(plan: Plan) -> pd.DataFrame:
+    """One row per hotspot: its active window in minutes from start, coloured by its first driver."""
+    rows = [
+        [h.id, hotspot_label(h), h.drivers[0], h.t_start / 60, h.t_end / 60, h.intensity]
+        for h in plan.hotspots
+    ]
+    return pd.DataFrame(rows, columns=TIMELINE_COLUMNS)
+
+
 def hotspot_frame(plan: Plan, t_s: float, fl_range: tuple[int, int]) -> pd.DataFrame:
-    """Hotspots whose level band overlaps fl_range: outline coords, id, drivers, intensity, active at t_s."""
+    """Hotspots whose level band overlaps fl_range: outline coords, id, drivers, intensity, active at t_s.
+
+    `driver` is the first driver (the one the hotspot is coloured by); `label` lists them all;
+    `label_at` is [lon, lat], the outline's north-east bounding corner: a map label there sits clear of
+    flows through the hotspot's centre.
+    """
     rows = [
         {
             "id": h.id,
             "drivers": ", ".join(h.drivers),
+            "driver": h.drivers[0],
+            "label": hotspot_label(h),
             "intensity": h.intensity,
             "fl_min": h.fl_min,
             "fl_max": h.fl_max,
             "active": h.t_start <= t_s <= h.t_end,
             "polygon": [list(c) for c in h.polygon.exterior.coords],
+            "label_at": [h.polygon.bounds[2], h.polygon.bounds[3]],
         }
         for h in plan.hotspots
         if h.fl_min <= fl_range[1] and h.fl_max >= fl_range[0]
     ]
-    return pd.DataFrame(rows, columns=["id", "drivers", "intensity", "fl_min", "fl_max", "active", "polygon"])
+    return pd.DataFrame(rows, columns=["id", "drivers", "driver", "label", "intensity", "fl_min", "fl_max",
+                                       "active", "polygon", "label_at"])
 
 
 def hotspot_table(plan: Plan) -> pd.DataFrame:

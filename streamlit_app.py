@@ -1,4 +1,8 @@
-"""Streamlit page: a thin layer over the csgen library."""
+"""Streamlit page: a thin layer over the csgen library. The look lives in csgen.app_style.
+
+Query parameters (optional, harmless for users): `?autorun=1` generates once on a session's first
+load (for demo links and screenshots); `&preset=<name>` picks the preset that load starts from.
+"""
 
 from __future__ import annotations
 
@@ -12,19 +16,24 @@ import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
+from csgen import app_style as sty
 from csgen import app_view
 from csgen import run as csrun
 from csgen.bundle import zip_bundle
 from csgen.config import ConfigError, list_presets, load_config, load_preset, with_overrides
+from csgen.model import Airspace
 from csgen.sim import SimError
 
 DEFAULT_PRESET = "crossing_flows"
-PALETTE = [
-    [31, 119, 180], [255, 127, 14], [44, 160, 44], [214, 39, 40], [148, 103, 189],
-    [140, 86, 75], [227, 119, 194], [127, 127, 127], [188, 189, 34], [23, 190, 207],
-]
+MAP_HEIGHT = 560
+LEADER_S = 120  # speed vector: where each aircraft will be in two minutes
+# TextLayer props: pydeck turns plain strings into JS expressions, hence the quoted font family.
+# deck.gl's default glyph atlas is ASCII: map texts stay ASCII.
+_TEXT = dict(font_family=f'"{sty.MAP_FONT}"')
 
-st.set_page_config(page_title="Complexity scenario generator", layout="wide")
+st.set_page_config(page_title="CSGEN · complexity scenario generator", layout="wide",
+                   initial_sidebar_state="expanded")
+st.html(sty.CSS)
 
 
 @st.cache_resource
@@ -70,20 +79,127 @@ def _on_preset_change() -> None:
     _reset_controls(st.session_state["preset"])
 
 
-# ---------------------------------------------------------------- sidebar
+# ---------------------------------------------------------------- map
+def _px_per_deg(airspace: Airspace) -> float:
+    """Map scale (pixels per degree of longitude) that fits the airspace into the map's height, with a margin."""
+    minx, miny, maxx, maxy = airspace.polygon.bounds
+    span = max(maxx - minx, (maxy - miny) / math.cos(math.radians((miny + maxy) / 2)))
+    return MAP_HEIGHT * 0.9 / span
+
+
+def _view(airspace: Airspace) -> pdk.ViewState:
+    minx, miny, maxx, maxy = airspace.polygon.bounds
+    return pdk.ViewState(latitude=(miny + maxy) / 2, longitude=(minx + maxx) / 2,
+                         zoom=math.log2(_px_per_deg(airspace) * 360 / 512))
+
+
+def _scope_layers(airspace: Airspace) -> list[pdk.Layer]:
+    """Graticule, range rings and the airspace boundary: the radar scope every state draws on."""
+    rings = app_view.range_rings(airspace)
+    rings["label"] = [f"{r:g}" for r in rings["radius_nm"]]
+    rings.loc[rings.index[-1:], "label"] += " NM"
+    outline = pd.DataFrame({"path": [[list(c) for c in airspace.polygon.exterior.coords]]})
+    return [
+        pdk.Layer("PathLayer", app_view.graticule(airspace), get_path="path", get_color=sty.rgba(sty.GRATICULE),
+                  width_min_pixels=1),
+        pdk.Layer("PathLayer", rings, get_path="path", get_color=sty.rgba(sty.RING), width_min_pixels=1),
+        pdk.Layer("TextLayer", rings, get_position="label_at", get_text="label", get_color=sty.rgba(sty.MUTED, 150),
+                  get_size=9, **_TEXT, get_text_anchor='"start"', get_alignment_baseline='"bottom"',
+                  get_pixel_offset=[3, -2]),
+        pdk.Layer("PathLayer", outline, get_path="path", get_color=sty.rgba(sty.AIRSPACE_LINE),
+                  width_min_pixels=1),
+    ]
+
+
+def _message_layer(airspace: Airspace, text: str) -> pdk.Layer:
+    lon, lat = airspace.polygon.centroid.x, airspace.polygon.centroid.y
+    return pdk.Layer("TextLayer", pd.DataFrame({"pos": [[lon, lat]], "text": [text]}), get_position="pos",
+                     get_text="text", get_color=sty.rgba(sty.MUTED), get_size=13, **_TEXT)
+
+
+def _map(airspace: Airspace, layers: list[pdk.Layer]) -> None:
+    st.container(key="scope").pydeck_chart(
+        pdk.Deck(layers=_scope_layers(airspace) + layers, initial_view_state=_view(airspace),
+                 map_provider="carto", map_style=sty.BLANK_MAP_STYLE,  # no basemap tiles: a bare scope
+                 tooltip={"html": "{tip}", "style": {
+                     "background": sty.SURFACE, "color": sty.TEXT, "border": f"1px solid {sty.LINE}",
+                     "fontFamily": sty.MONO, "fontSize": "11px", "padding": "6px 8px"}}),
+        height=MAP_HEIGHT, key="map",
+    )
+
+
+def _traffic_layers(generated: Generated, t, t_s: float, fl_range) -> tuple[list[pdk.Layer], int]:
+    run, plan = generated.run, generated.run.plan
+    hotspots = app_view.hotspot_frame(plan, t_s, fl_range)
+    hotspots["line"] = [sty.driver_rgba(d, 255 if a else 120) for d, a in zip(hotspots["driver"], hotspots["active"])]
+    hotspots["fill"] = [sty.driver_rgba(d, 46 if a else 0) for d, a in zip(hotspots["driver"], hotspots["active"])]
+    hotspots["glow"] = [sty.driver_rgba(d, 60) for d in hotspots["driver"]]
+    hotspots["text_colour"] = [sty.driver_rgba(d, 255 if a else 150) for d, a in
+                               zip(hotspots["driver"], hotspots["active"])]
+    hotspots["tip"] = [f"<b>{lbl}</b><br>FL{lo}–FL{hi} · intensity {i:.2f}" + ("" if a else " · inactive")
+                       for lbl, lo, hi, i, a in zip(hotspots["label"], hotspots["fl_min"], hotspots["fl_max"],
+                                                    hotspots["intensity"], hotspots["active"])]
+    active = hotspots[hotspots["active"]]
+
+    paths = app_view.paths_frame(generated.points, t, fl_range)
+    positions = app_view.with_leaders(
+        app_view.positions_frame(run.trajectories, t, fl_range, sample_s=plan.options.sample_s), seconds=LEADER_S)
+    positions["tip"] = [f"<b>{c}</b> {ty}<br>FL{fl:03d} · {gs} kt · {trk:03.0f}°<br>{b}" for c, ty, fl, gs, trk, b in
+                        zip(positions["callsign"], positions["typecode"], positions["fl"],
+                            positions["groundspeed"], positions["track"], positions["block_id"])]
+    positions["tag"] = [f"{c} {fl:03d}" for c, fl in zip(positions["callsign"], positions["fl"])]
+    positions["pos"] = [[x, y] for x, y in zip(positions["longitude"], positions["latitude"])]
+    positions["lead"] = [[x, y] for x, y in zip(positions["lead_lon"], positions["lead_lat"])]
+
+    layers = [
+        pdk.Layer("PolygonLayer", active, get_polygon="polygon", stroked=True, filled=False,
+                  get_line_color="glow", line_width_min_pixels=7),
+        pdk.Layer("PolygonLayer", hotspots, get_polygon="polygon", stroked=True, filled=True,
+                  get_fill_color="fill", get_line_color="line", line_width_min_pixels=1.5, pickable=True),
+        # map labels carry the id only (neighbouring hotspots would collide); the drivers are in the
+        # hotspot's colour, its tooltip, the timeline and the table
+        pdk.Layer("TextLayer", hotspots, get_position="label_at", get_text="id", get_color="text_colour",
+                  get_size=11, **_TEXT, get_text_anchor='"start"',
+                  get_alignment_baseline='"bottom"', get_pixel_offset=[2, -2]),
+        pdk.Layer("PathLayer", paths, get_path="path", get_color=sty.rgba(sty.TRACK, 110), width_min_pixels=1),
+        pdk.Layer("LineLayer", positions, get_source_position="pos", get_target_position="lead",
+                  get_color=sty.rgba(sty.TARGET, 200), get_width=1.2),
+        pdk.Layer("ScatterplotLayer", positions, get_position="pos", get_fill_color=sty.rgba(sty.TARGET),
+                  get_line_color=sty.rgba(sty.BG), stroked=True, line_width_min_pixels=1,
+                  radius_min_pixels=2.6, radius_max_pixels=2.6, pickable=True),
+        pdk.Layer("TextLayer", positions[app_view.declutter(positions, _px_per_deg(plan.airspace))],
+                  get_position="pos", get_text="tag", get_color=sty.rgba(sty.MUTED, 220),
+                  get_size=9, **_TEXT, get_text_anchor='"start"', get_alignment_baseline='"bottom"',
+                  get_pixel_offset=[5, -4]),
+    ]
+    return layers, len(positions)
+
+
+def _clock(plan, minutes: int) -> str:
+    return f"T+{minutes:03d} min · {(plan.options.start_time + timedelta(minutes=minutes)):%H:%MZ}"
+
+
+# ---------------------------------------------------------------- control rail
 presets = list_presets()
-if "preset" not in st.session_state:
-    st.session_state["preset"] = DEFAULT_PRESET if DEFAULT_PRESET in presets else presets[0]
+autorun = False
+if "preset" not in st.session_state:  # a session's first load
+    asked = st.query_params.get("preset")
+    st.session_state["preset"] = asked if asked in presets else (
+        DEFAULT_PRESET if DEFAULT_PRESET in presets else presets[0])
     _reset_controls(st.session_state["preset"])
+    autorun = st.query_params.get("autorun") == "1"
 
 with st.sidebar:
+    st.html(sty.brand())
+    st.html(sty.section("Scenario"))
     st.selectbox("Preset", presets, key="preset", on_change=_on_preset_change)
     st.slider("Intensity", 0.0, 1.0, step=0.05, key="intensity")
-    st.number_input("Seed", min_value=0, step=1, key="seed")
-    st.number_input("Duration (minutes)", min_value=5, max_value=24 * 60, step=5, key="duration_min")
+    c_seed, c_dur = st.columns(2)
+    c_seed.number_input("Seed", min_value=0, step=1, key="seed")
+    c_dur.number_input("Duration (min)", min_value=5, max_value=24 * 60, step=5, key="duration_min")
     st.toggle("Conflict resolution", key="resolution")
     preset = load_preset(st.session_state["preset"])
-    with st.expander("Parameters"):
+    with st.expander("Block parameters"):
         st.dataframe(
             pd.DataFrame([{k: str(v) for k, v in b.model_dump(mode="json").items()} for b in preset.blocks]),
             hide_index=True,
@@ -92,12 +208,10 @@ with st.sidebar:
         st.text_area("Config", key="yaml", height=360,
                      help="Edit to combine blocks freely. Seed, intensity, duration and resolution "
                           "from the controls above still apply.")
+    clicked = st.button("Generate", key="generate", type="primary", width="stretch") or autorun
 
 # ---------------------------------------------------------------- generate
-st.title("Complexity scenario generator")
-left, right = st.columns([1, 1])
-clicked = left.button("Generate", key="generate", type="primary")
-
+readout_slot = st.empty()
 if clicked:
     st.session_state.pop("generated", None)
     edited = st.session_state["yaml"] != app_view.config_yaml(preset)
@@ -135,64 +249,85 @@ if clicked:
         bar.empty()
 
 generated: Generated | None = st.session_state.get("generated")
-if generated is None:
-    if not clicked:
-        st.info("Pick a preset and press Generate.")
+if generated is None:  # empty state: the preset's airspace and a prompt
+    a = preset.airspace
+    airspace = Airspace.rectangle(a.center, a.width_nm, a.height_nm, a.fl_min, a.fl_max)
+    readout_slot.html(sty.readout(preset.name, [
+        ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"),
+        ("Blocks", str(len(preset.blocks)))], live=False))
+    _map(airspace, [_message_layer(airspace, "PRESS GENERATE TO SIMULATE")])
+    with st.container(key="empty_prompt"):
+        st.html('<div class="cs-muted">Pick a preset in the rail, tune intensity, seed and duration, then '
+                'press <b>Generate</b>. minisky flies the traffic; hotspots appear here with their '
+                'active windows on a timeline.</div>')
     st.stop()
 
 # ---------------------------------------------------------------- results
 run = generated.run
 plan = run.plan
-# The zip is built only when the user clicks (a callable is run on demand by Streamlit), never kept here.
-right.download_button(
-    "Download .zip", data=functools.partial(zip_bundle, run), file_name=f"{run.config.name}-seed{run.config.seed}.zip",
-    mime="application/zip", key="download", on_click="ignore",
-)
-
-c1, c2 = st.columns([3, 1])
-t_min = c1.slider("Time (minutes from start)", 0, int(plan.duration_s // 60), key="t_min")
-fl_range = c2.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, step=5, key="fl_range")
+duration_min = int(plan.duration_s // 60)
+t_min = int(st.session_state.get("t_min", 0))
+fl_range = tuple(st.session_state.get("fl_range", (plan.airspace.fl_min, plan.airspace.fl_max)))
 t = plan.options.start_time + timedelta(minutes=t_min)
 
-colours = {b: PALETTE[i % len(PALETTE)] for i, b in enumerate(sorted({f.block_id for f in plan.flights}))}
-paths = app_view.paths_frame(generated.points, t, fl_range)
-paths["color"] = paths["block_id"].map(colours)
-positions = app_view.positions_frame(run.trajectories, t, fl_range, sample_s=plan.options.sample_s)
-positions["color"] = positions["block_id"].map(colours)
-hotspots = app_view.hotspot_frame(plan, t_min * 60, fl_range)
-hotspots["fill"] = [[230, 80, 30, 90] if a else [0, 0, 0, 0] for a in hotspots["active"]]
-airspace = pd.DataFrame({"polygon": [[list(c) for c in plan.airspace.polygon.exterior.coords]]})
+if plan.flights:
+    layers, in_view = _traffic_layers(generated, t, t_min * 60, fl_range)
+else:
+    layers, in_view = [_message_layer(plan.airspace, "NO TRAFFIC IN THIS SCENARIO")], 0
+readout_slot.html(sty.readout(run.config.name, [
+    ("Seed", str(run.config.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
+    ("In view", f"{in_view} ac")], live=True, now=_clock(plan, t_min)))
+_map(plan.airspace, layers)
+if not plan.flights:
+    with st.container(key="no_traffic"):
+        st.html('<div class="cs-muted">This scenario has no flights: add a block in the YAML editor '
+                'or pick a preset.</div>')
 
-minx, miny, maxx, maxy = plan.airspace.polygon.bounds
-mid_lat = (miny + maxy) / 2
-span = max(maxx - minx, (maxy - miny) / math.cos(math.radians(mid_lat)))
-view = pdk.ViewState(latitude=mid_lat, longitude=(minx + maxx) / 2, zoom=math.log2(600 * 360 / (512 * span)))
+timeline_col, levels_col = st.columns([5, 1], gap="medium", vertical_alignment="bottom")
+with timeline_col:
+    with st.container(key="timeline"):
+        frame = app_view.timeline_frame(plan)
+        if frame.empty:
+            st.html('<div class="cs-muted">No hotspots planned.</div>')
+        else:
+            st.altair_chart(sty.timeline_chart(frame, t_min, duration_min), theme=None, width="stretch")
+    st.slider("Time (minutes from start)", 0, duration_min, key="t_min", format="T+%d",
+              label_visibility="collapsed")
+levels_col.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, step=5, key="fl_range")
 
-layers = [
-    pdk.Layer("PolygonLayer", airspace, get_polygon="polygon", stroked=True, filled=False,
-              get_line_color=[80, 80, 80], line_width_min_pixels=1),
-    pdk.Layer("PolygonLayer", hotspots, get_polygon="polygon", stroked=True, filled=True,
-              get_fill_color="fill", get_line_color=[230, 80, 30], line_width_min_pixels=2, pickable=True),
-    pdk.Layer("PathLayer", paths, get_path="path", get_color="color", width_min_pixels=1, pickable=True),
-    pdk.Layer("ScatterplotLayer", positions, get_position=["longitude", "latitude"], get_fill_color="color",
-              radius_min_pixels=4, pickable=True),
-]
-st.pydeck_chart(
-    pdk.Deck(layers=layers, initial_view_state=view, map_style=None,
-             tooltip={"text": "{callsign}{id} {block_id}{drivers}"}),
-    key="map",
-)
+table_col, warn_col = st.columns([3, 2], gap="large")
+with table_col:
+    st.html(sty.section("Hotspots"))
+    table = app_view.hotspot_table(plan)
+    first = [h.drivers[0] for h in plan.hotspots]
+    st.dataframe(
+        table.style.apply(lambda _: [f"color: {sty.driver_colour(d)}" for d in first], subset=["id"])
+        .format({"intensity": "{:.2f}"}),
+        hide_index=True, width="stretch",
+    )
+with warn_col:
+    st.html(sty.section(f"Checks · {len(run.warnings)} warning{'s' if len(run.warnings) != 1 else ''}"))
+    if run.warnings:
+        for w in run.warnings:
+            st.warning(w)
+    else:
+        st.html('<div class="cs-muted">No warnings from the post-run checks.</div>')
 
+# ---------------------------------------------------------------- results in the rail
 s = generated.summary
-cols = st.columns(6)
-for col, (label, key) in zip(cols, [("Aircraft", "aircraft"), ("Peak simultaneous", "peak_simultaneous"),
-                                    ("Interactions", "interactions"), ("Conflict pairs", "conflicts"),
-                                    ("LoS pairs", "los"), ("Warnings", "warnings")]):
-    col.metric(label, s[key])
-
-st.subheader("Hotspots")
-st.dataframe(app_view.hotspot_table(plan), hide_index=True)
-if run.warnings:
-    st.subheader("Warnings")
-    for w in run.warnings:
-        st.warning(w)
+with st.sidebar:
+    st.html(sty.section("Run"))
+    with st.container(key="stats"):
+        st.html(sty.stat_tiles(
+            [("Aircraft", s["aircraft"]), ("Peak", s["peak_simultaneous"]), ("Interactions", s["interactions"]),
+             ("Conflicts", s["conflicts"]), ("LoS", s["los"]), ("Warnings", s["warnings"])],
+            alert=frozenset({"LoS", "Warnings"})))
+    # The zip is built only when the user clicks (a callable is run on demand by Streamlit), never kept here.
+    st.sidebar.download_button(
+        "Download scenario (.zip)", data=functools.partial(zip_bundle, run),
+        file_name=f"{run.config.name}-seed{run.config.seed}.zip",
+        mime="application/zip", key="download", on_click="ignore", width="stretch",
+    )
+    st.html(sty.section("Drivers"))
+    with st.container(key="legend"):
+        st.html(sty.legend(list(dict.fromkeys(d for h in plan.hotspots for d in h.drivers))))

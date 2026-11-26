@@ -1,2 +1,30 @@
+# The look lives here and in src/csgen/app_style.py (keep the shared colours in step).
+
 [server]
 headless = true
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "dark"
+primaryColor = "#5fd3ee"
+backgroundColor = "#0b0f14"
+secondaryBackgroundColor = "#161d26"
+textColor = "#d5dce4"
+borderColor = "#222b36"
+yellowColor = "#f2c14e"
+font = "sans-serif"
+codeFont = "monospace"
+baseFontSize = 14
+baseRadius = "4px"
+buttonRadius = "4px"
+showWidgetBorder = true
+showSidebarBorder = true
+dataframeBorderColor = "#222b36"
+dataframeHeaderBackgroundColor = "#10151c"
+dataframeHeaderTextColor = "#8593a3"
+
+[theme.sidebar]
+backgroundColor = "#10151c"
+secondaryBackgroundColor = "#161d26"

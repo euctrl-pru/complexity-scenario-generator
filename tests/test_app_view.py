@@ -1,3 +1,4 @@
+import dataclasses
 import subprocess
 import sys
 import threading
@@ -7,7 +8,7 @@ from datetime import timedelta
 import pandas as pd
 import pytest
 
-from csgen import app_view
+from csgen import app_view, geo
 from csgen.config import list_presets, load_config, load_preset
 from csgen.run import generate
 
@@ -171,3 +172,80 @@ def test_exclusive_releases_the_lock_on_error():
     with pytest.raises(KeyError):
         app_view.exclusive(lock, lambda: {}["missing"])
     assert not lock.locked()
+
+
+def test_timeline_frame_one_row_per_hotspot_in_minutes(crossing_run):
+    plan = crossing_run.plan
+    tl = app_view.timeline_frame(plan)
+    assert list(tl.columns) == app_view.TIMELINE_COLUMNS
+    assert list(tl["id"]) == [h.id for h in plan.hotspots]
+    h, row = plan.hotspots[0], tl.iloc[0]
+    assert row["driver"] == h.drivers[0]
+    assert row["t_start_min"] == h.t_start / 60 and row["t_end_min"] == h.t_end / 60
+    assert row["intensity"] == h.intensity
+
+
+def test_hotspot_label_lists_every_driver_and_colours_by_the_first(crossing_run):
+    plan = crossing_run.plan
+    h = plan.hotspots[0]
+    mixed = dataclasses.replace(plan, hotspots=[dataclasses.replace(h, id="mix", drivers=["merge", "density"])])
+    tl = app_view.timeline_frame(mixed)
+    assert tl.iloc[0]["driver"] == "merge"
+    assert tl.iloc[0]["label"] == "mix / merge + density"
+    hs = app_view.hotspot_frame(mixed, h.t_start, _band(crossing_run))
+    assert hs.iloc[0]["driver"] == "merge" and hs.iloc[0]["label"] == "mix / merge + density"
+    # a hotspot named after its only driver is not labelled twice
+    assert app_view.hotspot_label(dataclasses.replace(h, id="crossing", drivers=["crossing"])) == "crossing"
+
+
+def test_timeline_frame_empty_plan(empty_run):
+    tl = app_view.timeline_frame(empty_run.plan)
+    assert tl.empty and list(tl.columns) == app_view.TIMELINE_COLUMNS
+
+
+def test_leaders_point_along_the_track(crossing_run):
+    pos = app_view.positions_frame(crossing_run.trajectories, _at(crossing_run, 10), _band(crossing_run))
+    assert "track" in pos.columns
+    lead = app_view.with_leaders(pos, seconds=60)
+    assert len(lead) == len(pos) > 0 and "lead_lon" not in pos.columns  # a copy; the input is untouched
+    for _, r in lead.iterrows():
+        dist = geo.distance_nm(r["latitude"], r["longitude"], r["lead_lat"], r["lead_lon"])
+        assert dist == pytest.approx(r["groundspeed"] / 60, rel=0.02)
+        if dist > 0.1:
+            bearing = geo.bearing_deg(r["latitude"], r["longitude"], r["lead_lat"], r["lead_lon"])
+            assert abs((bearing - r["track"] + 180) % 360 - 180) < 1
+    assert app_view.with_leaders(pos.iloc[:0]).empty
+
+
+def test_range_rings_are_centred_on_the_airspace(crossing_run):
+    airspace = crossing_run.plan.airspace
+    rings = app_view.range_rings(airspace, step_nm=25)
+    assert list(rings["radius_nm"]) == [25, 50, 75, 100]  # 200 NM square: rings up to the half-width
+    lat, lon = airspace.center
+    for _, r in rings.iterrows():
+        plon, plat = r["path"][0]
+        assert geo.distance_nm(lat, lon, plat, plon) == pytest.approx(r["radius_nm"], rel=1e-6)
+        assert r["path"][0] == r["path"][-1]  # closed
+        llon, llat = r["label_at"]
+        assert geo.distance_nm(lat, lon, llat, llon) == pytest.approx(r["radius_nm"], rel=1e-6)
+        assert geo.bearing_deg(lat, lon, llat, llon) == pytest.approx(135, abs=0.5)
+
+
+def test_graticule_covers_the_airspace_on_whole_degrees(crossing_run):
+    airspace = crossing_run.plan.airspace
+    grid = app_view.graticule(airspace, step_deg=1.0, extent_deg=5)
+    meridians = [p for p in grid["path"] if p[0][0] == p[1][0]]
+    parallels = [p for p in grid["path"] if p[0][1] == p[1][1]]
+    assert len(meridians) + len(parallels) == len(grid)
+    assert all(float(p[0][0]).is_integer() for p in meridians)
+    minx, miny, maxx, maxy = airspace.polygon.bounds
+    assert min(p[0][0] for p in meridians) < minx and max(p[0][0] for p in meridians) > maxx
+    assert min(p[0][1] for p in parallels) < miny and max(p[0][1] for p in parallels) > maxy
+
+
+def test_declutter_drops_tags_that_would_overlap():
+    pos = pd.DataFrame({"longitude": [5.0, 5.001, 5.0, 6.0], "latitude": [50.0, 50.0, 50.5, 50.0]})
+    keep = app_view.declutter(pos, px_per_deg=100, box_px=(60, 12))
+    # the second aircraft is 0.1 px from the first; the others are 50+ px away vertically or 100 px east
+    assert keep.tolist() == [True, False, True, True]
+    assert app_view.declutter(pos.iloc[:0], px_per_deg=100).empty
