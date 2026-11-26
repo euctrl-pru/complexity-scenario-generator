@@ -104,6 +104,7 @@ class ScenarioConfig(BaseModel):
     blocks: list[SerializeAsAny[BlockBase]]
     blocked_areas: list[dict] = []  # BlockedAreaConfig arrives in a later task
     variants: dict[str, list[SerializeAsAny[BlockBase]]] | None = None
+    meta: dict | None = None  # written into bundles (versions, warnings); ignored by the generator
 
     @field_validator("blocks", mode="before")
     @classmethod
