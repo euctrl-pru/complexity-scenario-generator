@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, TypeVar
 
 import pandas as pd
 import yaml
@@ -12,6 +12,8 @@ if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module fre
     from csgen.config import ScenarioConfig
     from csgen.model import Plan
     from csgen.run import Run
+
+T = TypeVar("T")
 
 PATH_EVERY_S = 30
 HOTSPOT_TABLE_COLUMNS = ["id", "drivers", "FL band", "start", "end", "intensity", "aircraft"]
@@ -123,3 +125,18 @@ def config_yaml(cfg: ScenarioConfig) -> str:
     """The full config as YAML for the advanced editor; `load_config` reads it back unchanged."""
     data = cfg.model_dump(mode="json", exclude_none=True, exclude={"meta"})
     return yaml.safe_dump(data, sort_keys=False)
+
+
+def exclusive(lock, fn: Callable[[], T], *, on_wait: Callable[[], None] | None = None) -> T:
+    """Run `fn` holding `lock`; if another caller holds it, call `on_wait` first, then wait for it.
+
+    The lock is released on every path, exceptions included.
+    """
+    if not lock.acquire(blocking=False):
+        if on_wait is not None:
+            on_wait()
+        lock.acquire()
+    try:
+        return fn()
+    finally:
+        lock.release()

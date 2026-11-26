@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import math
+import threading
 from datetime import timedelta
 from typing import NamedTuple
 
@@ -26,6 +27,11 @@ PALETTE = [
 st.set_page_config(page_title="Complexity scenario generator", layout="wide")
 
 
+@st.cache_resource
+def _generation_lock() -> threading.Lock:
+    return threading.Lock()
+
+
 class Generated(NamedTuple):
     """A run plus the light map data the sliders redraw from. Shared between sessions: read-only."""
 
@@ -36,9 +42,17 @@ class Generated(NamedTuple):
 
 # cache_resource holds the object itself (no pickled copy); sessions keep a reference to the same object.
 @st.cache_resource(max_entries=2 if csrun.hosted_cap() else 4, ttl=timedelta(minutes=30), show_spinner=False)
-def _generate(yaml_text: str, cap: tuple[int, float] | None, _progress=None) -> Generated:
-    """Cached on the resolved YAML and the cap; the progress callback is not part of the key."""
-    run = csrun.generate(load_config(yaml_text), cap=csrun.Cap(*cap) if cap else None, progress=_progress)
+def _generate(yaml_text: str, cap: tuple[int, float] | None, _progress=None, _on_wait=None) -> Generated:
+    """Cached on the resolved YAML and the cap; the callbacks are not part of the key.
+
+    A cache miss generates under the process-wide lock: one generation at a time bounds peak memory,
+    and minisky's process-wide stdout/stderr redirect cannot interleave between sessions.
+    """
+    run = app_view.exclusive(
+        _generation_lock(),
+        lambda: csrun.generate(load_config(yaml_text), cap=csrun.Cap(*cap) if cap else None, progress=_progress),
+        on_wait=_on_wait,
+    )
     return Generated(run, app_view.track_points(run.trajectories), app_view.summary(run))
 
 
@@ -102,6 +116,7 @@ if clicked:
             app_view.config_yaml(cfg),
             (cap.max_simultaneous, cap.max_duration_h) if cap else None,
             _progress=lambda f: bar.progress(min(max(f, 0.0), 1.0), text=f"Simulating… {f:.0%}"),
+            _on_wait=lambda: bar.progress(0.0, text="Another scenario is being generated, waiting…"),
         )
     except ConfigError as exc:
         st.error(f"Invalid configuration: {exc}")

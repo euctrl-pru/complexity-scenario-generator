@@ -145,3 +145,14 @@ def test_changing_preset_clears_the_shown_run():
     at.selectbox(key="preset").set_value("calm_baseline").run()
     assert not at.exception
     assert "generated" not in at.session_state and len(at.metric) == 0
+
+
+def test_generation_lock_is_released_after_a_failed_generation(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "2")
+    at = _app(duration_min=9)  # a duration no other test uses: the cap error is raised inside the lock
+    at.button(key="generate").click().run()
+    assert len(at.error) == 1 and "csgen generate" in at.error[0].value
+    monkeypatch.delenv("CSGEN_HOSTED")
+    at.button(key="generate").click().run(timeout=60)  # would hang if the lock were still held
+    assert not at.exception and not at.error and len(at.metric) >= 4

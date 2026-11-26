@@ -1,5 +1,7 @@
 import subprocess
 import sys
+import threading
+import time
 from datetime import timedelta
 
 import pandas as pd
@@ -133,3 +135,39 @@ def test_app_view_imports_neither_streamlit_nor_minisky():
     code = "import sys, csgen.app_view; print(sorted(m for m in ('streamlit', 'minisky', 'pydeck') if m in sys.modules))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
+
+
+def test_exclusive_serialises_callers_and_reports_waiting():
+    lock = threading.Lock()
+    spans, waited = [], []
+    first_inside = threading.Event()
+
+    def work(name):
+        def fn():
+            start = time.monotonic()
+            first_inside.set()
+            time.sleep(0.2)
+            spans.append((name, start, time.monotonic()))
+            return name
+        return fn
+
+    results = []
+    a = threading.Thread(target=lambda: results.append(app_view.exclusive(lock, work("a"))))
+    a.start()
+    first_inside.wait(5)
+    b = threading.Thread(target=lambda: results.append(
+        app_view.exclusive(lock, work("b"), on_wait=lambda: waited.append("b"))))
+    b.start()
+    a.join(5)
+    b.join(5)
+    assert sorted(results) == ["a", "b"] and waited == ["b"]
+    (_, s1, e1), (_, s2, e2) = sorted(spans, key=lambda s: s[1])
+    assert e1 <= s2  # no overlap
+    assert not lock.locked()
+
+
+def test_exclusive_releases_the_lock_on_error():
+    lock = threading.Lock()
+    with pytest.raises(KeyError):
+        app_view.exclusive(lock, lambda: {}["missing"])
+    assert not lock.locked()
