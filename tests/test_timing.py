@@ -52,15 +52,21 @@ def test_position_none_before_entry_and_after_end():
     assert position_at(f, 100.0) is not None and position_at(f, t_end(f)) is not None
 
 
-def test_level_change_uses_2000_fpm():
+def test_level_change_follows_300_ft_per_nm():
+    # minisky's VNAV climbs and descends on a 3000 ft per 10 NM path: 4000 ft takes 13.3 NM
     f = flight([pt(0, 0, 350, mach=0.78), pt(90, 0, 310)])
-    assert position_at(f, 160.0)[2] == pytest.approx(330)
-    assert position_at(f, 100.0 + 200)[2] == pytest.approx(310)
+    gs = groundspeed_kt(350, 0.78, None)
+    t_half = 2000 / 300 / gs * 3600  # 2000 ft down
+    assert position_at(f, 100.0 + t_half)[2] == pytest.approx(330)
+    lat, lon, fl = position_at(f, 100.0 + 2 * t_half)
+    assert fl == pytest.approx(310)
+    assert geo.to_local(CENTER, lat, lon)[0] == pytest.approx(4000 / 300, abs=0.2)
 
 
 def test_short_leg_with_big_level_change_takes_vertical_time():
     f = flight([pt(0, 0, 350, mach=0.78), pt(5, 0, 310)])
-    assert leg_times(f)[1] - 100.0 == pytest.approx(120.0)
+    gs = groundspeed_kt(350, 0.78, None)
+    assert leg_times(f)[1] - 100.0 == pytest.approx(4000 / 300 / gs * 3600)
 
 
 def test_speed_is_inherited_by_later_points():

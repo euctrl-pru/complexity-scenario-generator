@@ -9,8 +9,11 @@ from openap import aero
 from csgen.geo import bearing_deg, destination, distance_nm
 from csgen.model import Flight, RoutePoint, Wind
 
-CLIMB_FPM = 2000
-DESCENT_FPM = 2000
+# minisky's VNAV climbs and descends along a fixed path of 3000 ft per 10 NM, so the vertical speed is
+# proportional to groundspeed (about 2250 ft/min at 450 kt). Calibrated against minisky 0.0.2 for the
+# A320, B738, B38M and A333 between FL290 and FL390: level changes end within 1 NM of this estimate.
+CLIMB_FT_PER_NM = 300.0
+DESCENT_FT_PER_NM = 300.0
 
 
 def groundspeed_kt(
@@ -31,11 +34,11 @@ def groundspeed_kt(
     return tas_kt + wind.speed_kt * math.cos(math.radians(track_deg - blowing_to))
 
 
-def route_times(route: list[RoutePoint], wind: Wind | None = None, t0: float = 0.0) -> list[float]:
-    """Absolute time at each route point for a flight at route[0] at `t0`."""
+def _legs(route: list[RoutePoint], wind: Wind | None) -> list[tuple[int, float]]:
+    """(level at the start, groundspeed) of each leg; level and speed carry over from earlier points."""
     if route[0].fl is None or (route[0].mach is None and route[0].cas_kt is None):
         raise ValueError("route[0] needs a level and a speed")
-    times = [t0]
+    legs = []
     fl, mach, cas = route[0].fl, route[0].mach, route[0].cas_kt
     for a, b in zip(route, route[1:]):
         if a.fl is not None:
@@ -43,17 +46,30 @@ def route_times(route: list[RoutePoint], wind: Wind | None = None, t0: float = 0
         if a.mach is not None or a.cas_kt is not None:
             mach, cas = a.mach, a.cas_kt
         track = bearing_deg(a.lat, a.lon, b.lat, b.lon)
-        horizontal = distance_nm(a.lat, a.lon, b.lat, b.lon) / groundspeed_kt(fl, mach, cas, wind, track) * 3600
-        vertical = _vertical_time(fl, b.fl)
+        legs.append((fl, groundspeed_kt(fl, mach, cas, wind, track)))
+    return legs
+
+
+def vertical_rate_fpm(fl_from: int, fl_to: int, gs_kt: float) -> float:
+    """Climb or descent rate (positive) at groundspeed `gs_kt`."""
+    gradient = CLIMB_FT_PER_NM if fl_to > fl_from else DESCENT_FT_PER_NM
+    return gradient * gs_kt / 60.0
+
+
+def route_times(route: list[RoutePoint], wind: Wind | None = None, t0: float = 0.0) -> list[float]:
+    """Absolute time at each route point for a flight at route[0] at `t0`."""
+    times = [t0]
+    for (a, b), (fl, gs) in zip(zip(route, route[1:]), _legs(route, wind)):
+        horizontal = distance_nm(a.lat, a.lon, b.lat, b.lon) / gs * 3600
+        vertical = _vertical_time(fl, b.fl, gs)
         times.append(times[-1] + max(horizontal, vertical))
     return times
 
 
-def _vertical_time(fl_from: int, fl_to: int | None) -> float:
+def _vertical_time(fl_from: int, fl_to: int | None, gs_kt: float) -> float:
     if fl_to is None or fl_to == fl_from:
         return 0.0
-    rate = CLIMB_FPM if fl_to > fl_from else DESCENT_FPM
-    return abs(fl_to - fl_from) * 100 / rate * 60
+    return abs(fl_to - fl_from) * 100 / vertical_rate_fpm(fl_from, fl_to, gs_kt) * 60
 
 
 def leg_times(flight: Flight, wind: Wind | None = None) -> list[float]:
@@ -70,11 +86,8 @@ def position_at(flight: Flight, t: float, wind: Wind | None = None) -> tuple[flo
     if t < times[0] or t > times[-1]:
         return None
     route = flight.route
-    fl_now = route[0].fl
-    for i in range(len(route) - 1):
+    for i, (fl_now, gs) in enumerate(_legs(route, wind)):
         a, b = route[i], route[i + 1]
-        if a.fl is not None:
-            fl_now = a.fl
         if t > times[i + 1] and i < len(route) - 2:
             continue
         span = times[i + 1] - times[i]
@@ -84,8 +97,7 @@ def position_at(flight: Flight, t: float, wind: Wind | None = None) -> tuple[flo
         lat, lon = destination(a.lat, a.lon, bearing_deg(a.lat, a.lon, b.lat, b.lon), dist * frac)
         fl = fl_now
         if b.fl is not None and b.fl != fl_now:
-            rate = CLIMB_FPM if b.fl > fl_now else DESCENT_FPM
-            step = dt * rate / 60 / 100
+            step = dt * vertical_rate_fpm(fl_now, b.fl, gs) / 60 / 100
             fl = fl_now + math.copysign(min(step, abs(b.fl - fl_now)), b.fl - fl_now)
         return lat, lon, float(fl)
     return route[0].lat, route[0].lon, float(route[0].fl)  # single-point route
