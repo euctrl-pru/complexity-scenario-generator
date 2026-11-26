@@ -114,7 +114,17 @@ def run_scn(
                 _raise_first(errors)
     if progress is not None:
         progress(1.0)
-    return SimResult(_traj_frame(traj, start_time, block_of), _conflict_frame(conflicts, start_time))
+    frame = _traj_frame(traj, start_time, block_of)
+    _raise_on_nan(frame)
+    return SimResult(frame, _conflict_frame(conflicts, start_time))
+
+
+def _raise_on_nan(frame: pd.DataFrame) -> None:
+    """minisky's arccos warning is silenced in `run_scn`; a NaN that reaches an aircraft's state is not."""
+    bad = frame[["latitude", "longitude", "altitude"]].isna().any(axis=1)
+    if bad.any():
+        row = frame[bad].iloc[0]
+        raise SimError("", f"NaN position or altitude for {row['callsign']} at {row['timestamp']}")
 
 
 def simulate(plan: Plan, progress: Callable[[float], None] | None = None) -> SimResult:

@@ -85,7 +85,7 @@ def register(type_name: str, validate: Callable[[ScenarioConfig, BlockBase], Non
     return deco
 
 
-def _wind_of(cfg: ScenarioConfig) -> Wind | None:
+def wind_of(cfg: ScenarioConfig) -> Wind | None:
     w = cfg.options.wind
     return Wind(**w) if w else None
 
@@ -101,7 +101,7 @@ def compose(cfg: ScenarioConfig) -> Plan:
         if block.type in _VALIDATORS:
             _VALIDATORS[block.type](cfg, block)
 
-    wind = _wind_of(cfg)
+    wind = wind_of(cfg)
     o = cfg.options
     options = Options(
         resolution=o.resolution, sim_dt_s=o.sim_dt_s, sample_s=o.sample_s,

@@ -4,6 +4,7 @@ interactions inside the airspace, as in test_presets_flows."""
 import numpy as np
 import pandas as pd
 import pytest
+import shapely
 
 from csgen import geo
 from csgen.config import load_preset
@@ -86,31 +87,66 @@ def test_disordered_pair_interactions_rise_with_intensity():
 
 # --- holding_stack ------------------------------------------------------------------------------------
 
+def _stack_cells(run) -> pd.DataFrame:
+    """Hotspot cells in the level bands of the stack itself (the band also covers the passing stream)."""
+    (h,) = run.plan.hotspots
+    grid = Grid(run.plan.airspace, run.plan.duration_s, run.plan.options.start_time)
+    bands = {(fl - run.plan.airspace.fl_min) // grid.fl_band for fl in h.params["fls"]}
+    cells = _hotspot_cells(run)
+    return cells[cells["iz"].isin(bands)]
+
+
+def _holders(run):
+    return [f for f in run.plan.flights if any(p.turn_radius_nm for p in f.route)]
+
+
 @pytest.mark.parametrize("intensity", [LOW, HIGH])
-def test_holding_stack_traffic_inside_the_hotspot_is_mostly_turning(intensity):
-    cells = _hotspot_cells(run_preset("holding_stack", intensity=intensity))
+def test_holding_stack_traffic_at_the_stack_levels_is_mostly_turning(intensity):
+    cells = _stack_cells(run_preset("holding_stack", intensity=intensity))
     share = float((cells["share_turning"] * cells["count"]).sum() / cells["count"].sum())
     assert share > 0.5
 
 
 @pytest.mark.parametrize("intensity", [LOW, HIGH])
-def test_holding_stack_aircraft_stay_within_15nm_of_the_fix_while_holding(intensity):
+def test_holding_stack_passing_interactions_with_the_stack_are_labelled(intensity):
+    run = run_preset("holding_stack", intensity=intensity)
+    (h,) = run.plan.hotspots
+    holders = {f.callsign for f in _holders(run)}
+    passing = {f.callsign for f in run.plan.flights} - holders
+
+    def mixed(df):
+        a, b = df["callsign_a"], df["callsign_b"]
+        return df[(a.isin(holders) & b.isin(passing)) | (a.isin(passing) & b.isin(holders))]
+
+    inter = run.interactions
+    t = _seconds(run, inter)
+    in_disc_and_window = shapely.contains_xy(h.polygon, inter["longitude"], inter["latitude"]) & (
+        t >= h.t_start) & (t <= h.t_end)
+    candidates = mixed(inter[in_disc_and_window])
+    assert len(candidates) > 0
+    assert len(mixed(inside(run, "hold"))) == len(candidates)  # none falls outside the level band
+
+
+@pytest.mark.parametrize("intensity", [LOW, HIGH])
+def test_holding_stack_aircraft_stay_inside_the_disc_while_holding(intensity):
     run = run_preset("holding_stack", intensity=intensity)
     (h,) = run.plan.hotspots
     at = h.params["at"]
-    holders = [f for f in run.plan.flights if any(p.turn_radius_nm for p in f.route)]
+    holders = _holders(run)
     assert len(holders) == h.params["n"] > 0
     traj = run.trajectories
     t = _seconds(run, traj)
     xy = np.array([geo.to_local(run.plan.airspace.center, lat, lon)
                    for lat, lon in zip(traj["latitude"], traj["longitude"])])
     dist = np.hypot(xy[:, 0] - at[0], xy[:, 1] - at[1])
+    in_disc = shapely.contains_xy(h.polygon, traj["longitude"], traj["latitude"])
     for f in holders:
         mine = (traj["callsign"] == f.callsign).to_numpy()
         passes = t[mine & (dist < 2)]  # samples near the fix: arrival, each lap, departure
         assert passes.max() - passes.min() > 0.8 * h.params["laps"] * h.params["lap_s"]
         holding = mine & (t >= passes.min()) & (t <= passes.max())
         assert dist[holding].max() < 15
+        assert in_disc[holding].all()
 
 
 def test_holding_stack_has_more_interactions_with_a_taller_stack():

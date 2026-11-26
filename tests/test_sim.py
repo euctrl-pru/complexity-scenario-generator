@@ -176,3 +176,21 @@ def test_progress_callback_output_is_visible(capfd):
     assert out.splitlines() == ["progress 0.00", "progress 0.50", "progress 1.00"]
     assert err.splitlines() == ["err 0.00", "err 0.50", "err 1.00"]
     assert "MINISKY" not in out + err
+
+
+def test_nan_state_from_minisky_raises(monkeypatch):
+    """The arccos warning minisky emits is silenced, so a NaN position must not pass silently."""
+    import numpy as np
+
+    from csgen import sim
+
+    original = sim._sample
+
+    def corrupt(simt, traffic, traj, conflicts):
+        original(simt, traffic, traj, conflicts)
+        if simt >= 60 and traj["lat"]:
+            traj["lat"][-1] = np.full_like(traj["lat"][-1], np.nan)
+
+    monkeypatch.setattr(sim, "_sample", corrupt)
+    with pytest.raises(SimError, match="STR001"):
+        simulate(make_plan([eastbound()], duration_s=120))

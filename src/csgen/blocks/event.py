@@ -15,11 +15,12 @@ import numpy as np
 from csgen import geo
 from csgen.blocks.common import HOTSPOT_TIME_MARGIN_S
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
-from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
+from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register, wind_of
 from csgen.config import BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, register_block
-from csgen.model import Hotspot
+from csgen.model import Hotspot, Wind
 from csgen.timing import groundspeed_kt
 
+PAIR_MARGIN_NM = 5.0
 DESCENT_RATE_FPM = 6000.0  # design intent; not achievable in minisky
 # Steepest descent minisky 0.0.2 flies per type (its performance envelope's minimum vertical speed),
 # measured with `ALT <cs> FL250 6000FT/MIN` from FL390 at M0.78. Only the A333, A359, B38M and B788 of
@@ -47,10 +48,10 @@ def descent_rate_fpm(typecode: str) -> float:
     return min(DESCENT_RATE_FPM, ACHIEVED_DESCENT_FPM[typecode])
 
 
-def descent_nm(cfg: EventConfig) -> float:
-    """Ground distance of the descent at the achieved rate and the groundspeed at from_fl."""
+def descent_nm(cfg: EventConfig, wind: Wind | None = None) -> float:
+    """Ground distance of the descent at the achieved rate and the groundspeed at from_fl along `track`."""
     minutes = (cfg.from_fl - cfg.to_fl) * 100.0 / descent_rate_fpm(cfg.typecode)
-    return groundspeed_kt(cfg.from_fl, cfg.mach, None) * minutes / 60.0
+    return groundspeed_kt(cfg.from_fl, cfg.mach, None, wind, cfg.track) * minutes / 60.0
 
 
 def _validate(cfg: ScenarioConfig, block: EventConfig) -> None:
@@ -69,19 +70,20 @@ def _validate(cfg: ScenarioConfig, block: EventConfig) -> None:
     check_fl(cfg, block.id, "to_fl", block.to_fl)
     if block.to_fl >= block.from_fl:
         raise ConfigError(f"{block.id}.to_fl: must be below from_fl (FL{block.from_fl}), got FL{block.to_fl}")
-    end = along(block.at, block.track, descent_nm(block))
+    dist = descent_nm(block, wind_of(cfg))
+    end = along(block.at, block.track, dist)
     try:
         check_point(cfg, block.id, "at", end)
     except ConfigError:
         raise ConfigError(
-            f"{block.id}.at: the {descent_nm(block):.0f} NM descent from {list(block.at)} along track "
+            f"{block.id}.at: the {dist:.0f} NM descent from {list(block.at)} along track "
             f"{block.track:g} would end outside the airspace"
         ) from None
 
 
 @register("event", validate=_validate)
 def build_event(cfg: EventConfig, ctx: Ctx) -> BlockOutput:
-    dist = descent_nm(cfg)
+    dist = descent_nm(cfg, ctx.wind)
     rate = descent_rate_fpm(cfg.typecode)
     enter, leave = chord_ends(ctx.airspace, cfg.at, cfg.track)
     end = along(cfg.at, cfg.track, dist)
@@ -97,7 +99,8 @@ def build_event(cfg: EventConfig, ctx: Ctx) -> BlockOutput:
         return BlockOutput([], [])
     t_end = t_start + (cfg.from_fl - cfg.to_fl) * 100.0 / rate * 60.0
     mid = along(cfg.at, cfg.track, dist / 2.0)
-    radius = max(cfg.radius_nm, dist / 2.0)
+    # Half the descent plus 5 NM: pairs near either end of the descent have their midpoint inside the disc.
+    radius = max(cfg.radius_nm, dist / 2.0 + PAIR_MARGIN_NM)
     lat, lon = geo.to_latlon(ctx.airspace.center, *mid)
     hotspot = Hotspot(
         id=cfg.id, block_id=cfg.id, drivers=["event"], polygon=geo.disc(lat, lon, radius),

@@ -11,6 +11,7 @@ from csgen.blocks.event import ACHIEVED_DESCENT_FPM, DESCENT_RATE_FPM
 from csgen.compose import EXTEND_NM, compose
 from csgen.config import ConfigError, load_config
 from csgen.run import generate
+from csgen.scenario import to_commands
 
 AT = (20.0, -10.0)
 CENTER = (50.0, 5.0)
@@ -147,7 +148,8 @@ def test_hold_hotspot_spans_first_arrival_to_last_departure():
     # (within 2 s: the warm-started flights are re-planned from their position at t=0)
     assert h.t_start == pytest.approx(min(t[0] for t in times), abs=2) and h.t_start == 300
     assert h.t_end == pytest.approx(max(t[-1] for t in times), abs=2)
-    assert h.drivers == ["hold"] and (h.fl_min, h.fl_max) == (310, 360)
+    # the stack's levels and the passing stream's, +-10 FL
+    assert h.drivers == ["hold"] and (h.fl_min, h.fl_max) == (280, 370)
     assert set(h.callsigns) == {f.callsign for f in plan.flights}
     centre = geo.to_latlon(CENTER, *AT)
     assert h.polygon.centroid.distance(Point(centre[1], centre[0])) < 1e-3
@@ -155,6 +157,22 @@ def test_hold_hotspot_spans_first_arrival_to_last_departure():
     arrivals = sorted((t[0], f.route[0].fl) for t, f in zip(times, holders))
     assert np.diff([a for a, _ in arrivals]).min() >= 60 - 1
     assert [fl for _, fl in arrivals] == sorted((fl for _, fl in arrivals), reverse=True)
+
+
+def test_hold_band_without_passing_stream_is_the_stack_plus_10_fl():
+    (h,) = plan_for(hold(n=3)).hotspots
+    assert (h.fl_min, h.fl_max) == (300, 340)
+
+
+@pytest.mark.parametrize("leg_nm", [8, 12])
+def test_hold_default_radius_contains_the_racetrack_with_margin(leg_nm):
+    (h,) = plan_for(hold(leg_nm=leg_nm)).hotspots
+    expected = math.hypot(leg_nm, 4) + 2 + 3
+    assert h.params["radius_nm"] == pytest.approx(expected)
+    c = geo.to_latlon(CENTER, *AT)
+    far = h.polygon.exterior.coords[0]
+    assert geo.distance_nm(c[0], c[1], far[1], far[0]) == pytest.approx(expected, rel=0.01)
+    assert plan_for(hold(leg_nm=leg_nm, radius_nm=expected - 2)).hotspots[0].params["radius_nm"] == expected - 2
 
 
 def test_hold_passing_stream_crosses_the_fix_at_its_level():
@@ -173,6 +191,8 @@ def test_hold_passing_stream_crosses_the_fix_at_its_level():
     ({"n": 3, "bottom_fl": 400}, "hold.bottom_fl"),
     ({"at": [150, 0]}, "hold.at"),
     ({"leg_nm": 0}, "hold.leg_nm"),
+    ({"radius_nm": 11}, "hold.radius_nm"),  # the racetrack reaches hypot(8, 4) + 2 = 10.9 NM
+    ({"leg_nm": 12, "radius_nm": 14}, "hold.radius_nm"),
 ])
 def test_hold_validation(kw, field):
     with pytest.raises(ConfigError, match=field):
@@ -215,7 +235,8 @@ def test_event_hotspot_covers_the_descent():
     mid = geo.to_latlon(CENTER, AT[0], AT[1] - dist / 2)
     assert h.polygon.centroid.distance(Point(mid[1], mid[0])) < 1e-3
     radius = geo.distance_nm(mid[0], mid[1], h.polygon.exterior.coords[0][1], h.polygon.exterior.coords[0][0])
-    assert radius == pytest.approx(max(10, dist / 2), rel=0.01)
+    assert radius == pytest.approx(max(10, dist / 2 + 5), rel=0.01)
+    assert radius == pytest.approx(dist / 2 + 5, rel=0.01)  # 33 NM descent: half plus 5 NM wins over 10 NM
 
 
 def test_event_intensity_is_fixed():
@@ -234,11 +255,48 @@ def test_event_validation(kw, field):
         plan_for(event(**kw))
 
 
+def wind_cfg(block, duration_min=120, wind=(270, 80)):
+    cfg = cfg_for(block, duration_min=duration_min)
+    cfg.options.wind = {"direction_deg": wind[0], "speed_kt": wind[1]}
+    return cfg
+
+
+EASTBOUND = {"at": [-60, 0], "track": 90}
+
+
+def test_event_plans_its_descent_with_the_wind():
+    calm = compose(cfg_for(event(**EASTBOUND)))
+    windy = compose(wind_cfg(event(**EASTBOUND)))  # 80 kt from the west: a tailwind
+    (f,) = windy.flights
+    start, end = _descent(f)
+    times = timing.leg_times(f, windy.options.wind)
+    assert times[f.route.index(start)] == pytest.approx(15 * 60)
+    alt = [t for t, c in to_commands(windy) if c.startswith("ALT ")]
+    assert alt == [pytest.approx(times[f.route.index(start)], abs=0.01)]
+    gs = timing.groundspeed_kt(390, 0.78, None, windy.options.wind, 90)
+    assert windy.hotspots[0].params["descent_nm"] == pytest.approx(14000 / 3171 * gs / 60)
+    assert windy.hotspots[0].params["descent_nm"] > calm.hotspots[0].params["descent_nm"] + 5
+    assert geo.distance_nm(start.lat, start.lon, end.lat, end.lon) == pytest.approx(
+        windy.hotspots[0].params["descent_nm"], rel=0.01)
+
+
+def test_event_descent_starts_on_time_with_a_tailwind_in_minisky():
+    run = generate(wind_cfg(event(**{**EASTBOUND, "t_min": 8}), duration_min=16))
+    traj = run.trajectories
+    t = (traj["timestamp"] - run.plan.options.start_time).dt.total_seconds().to_numpy()
+    descending = traj["vertical_rate"].to_numpy() < -500
+    assert t[descending].min() == pytest.approx(8 * 60, abs=10)
+    (f,) = run.plan.flights
+    start, _ = _descent(f)
+    first = traj[descending].iloc[0]
+    assert geo.distance_nm(first["latitude"], first["longitude"], start.lat, start.lon) < 2
+
+
 def test_event_flies_the_planned_descent_in_minisky():
     run = generate(cfg_for(event(t_min=3), duration_min=15))
     assert run.warnings == []
     traj = run.trajectories
-    t = (traj["timestamp"] - traj["timestamp"].min()).dt.total_seconds().to_numpy()
+    t = (traj["timestamp"] - run.plan.options.start_time).dt.total_seconds().to_numpy()
     vr = traj["vertical_rate"].to_numpy()
     descending = vr < -500
     assert t[descending].min() == pytest.approx(180, abs=10)

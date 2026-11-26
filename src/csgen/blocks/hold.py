@@ -8,12 +8,14 @@ a turn radius of half the racetrack's width: fly-by waypoints cut the 4 NM wide 
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 import numpy as np
 from pydantic import Field
 
 from csgen import geo
+from csgen.blocks.common import HOTSPOT_FL_MARGIN
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, ref_times, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
@@ -43,11 +45,21 @@ class HoldConfig(BlockBase):
     laps: int = Field(6, ge=1)
     cas_kt: float = 230
     typecode: str = "A320"  # holds 230 kt CAS up to FL360 in minisky
-    radius_nm: float = 10
+    radius_nm: float | None = None  # None -> default_radius_nm(leg_nm)
     t_start_min: float = Field(5, ge=0)  # first arrival at the fix
     passing_track: float | None = None
     passing_fl: int | None = None
     passing_rate_per_h: float = 12
+
+
+def racetrack_reach_nm(leg_nm: float) -> float:
+    """Upper bound of the distance from the fix the racetrack is flown at: its far corner plus a turn
+    radius (the fly-turn arcs stay inside the corners; this covers overshoot)."""
+    return math.hypot(leg_nm, HOLD_OFFSET_NM) + TURN_RADIUS_NM
+
+
+def default_radius_nm(leg_nm: float) -> float:
+    return racetrack_reach_nm(leg_nm) + 3.0
 
 
 def _n(cfg: ScenarioConfig, block: HoldConfig) -> int:
@@ -59,10 +71,16 @@ def _n(cfg: ScenarioConfig, block: HoldConfig) -> int:
 def _validate(cfg: ScenarioConfig, block: HoldConfig) -> None:
     for name in ("leg_nm", "cas_kt", "radius_nm"):
         value = getattr(block, name)
-        if not value > 0:
+        if value is not None and not value > 0:
             raise ConfigError(f"{block.id}.{name}: must be > 0, got {value:g}")
     if block.passing_rate_per_h < 0:
         raise ConfigError(f"{block.id}.passing_rate_per_h: must be >= 0, got {block.passing_rate_per_h:g}")
+    if block.radius_nm is not None and block.radius_nm < racetrack_reach_nm(block.leg_nm) + 1.0:
+        raise ConfigError(
+            f"{block.id}.radius_nm: {block.radius_nm:g} NM does not contain the racetrack, which reaches "
+            f"{racetrack_reach_nm(block.leg_nm):.1f} NM from the fix; use at least "
+            f"{racetrack_reach_nm(block.leg_nm) + 1.0:.1f} NM"
+        )
     check_point(cfg, block.id, "at", block.at)
     check_fl(cfg, block.id, "bottom_fl", block.bottom_fl)
     n_max = 6 if block.n is None else block.n  # the preset knob can raise the intensity to 1
@@ -128,10 +146,14 @@ def build_hold(cfg: HoldConfig, ctx: Ctx) -> BlockOutput:
         flights += flights_on_route(passing, ctx, t_pass, block_id=cfg.id, typecode=cfg.typecode)
         params.update(passing_track=cfg.passing_track, passing_fl=cfg.passing_fl,
                       passing_rate_per_h=cfg.passing_rate_per_h)
+    radius = default_radius_nm(cfg.leg_nm) if cfg.radius_nm is None else cfg.radius_nm
+    params["radius_nm"] = radius
+    # The stack's levels, down to the passing stream's: its interactions with the stack are designed.
+    low = min(fls + ([cfg.passing_fl] if cfg.passing_fl is not None else []))
     lat, lon = geo.to_latlon(ctx.airspace.center, *cfg.at)
     hotspot = Hotspot(
-        id=cfg.id, block_id=cfg.id, drivers=["hold"], polygon=geo.disc(lat, lon, cfg.radius_nm),
-        fl_min=min(fls), fl_max=max(fls),  # the stack's levels
+        id=cfg.id, block_id=cfg.id, drivers=["hold"], polygon=geo.disc(lat, lon, radius),
+        fl_min=low - HOTSPOT_FL_MARGIN, fl_max=max(fls) + HOTSPOT_FL_MARGIN,
         t_start=max(0.0, t_first), t_end=min(ctx.duration_s, t_last),
         intensity=effective_intensity(ctx.cfg, cfg), params=params,
         callsigns=[f.callsign for f in flights],

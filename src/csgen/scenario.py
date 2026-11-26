@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from csgen.compose import DEL_MARGIN_S
 from csgen.geo import bearing_deg
-from csgen.model import Flight, Plan, RoutePoint
+from csgen.model import Flight, Plan, RoutePoint, Wind
 from csgen.timing import leg_times, t_end
 
 
@@ -56,7 +56,7 @@ def _commanded_level_change(f: Flight) -> tuple[int, RoutePoint, int] | None:
     return found
 
 
-def _flight_commands(f: Flight) -> list[tuple[float, str]]:
+def _flight_commands(f: Flight, wind: Wind | None = None) -> list[tuple[float, str]]:
     """(time, command) for one flight: creation and route at t_entry, a commanded level change when due."""
     if len(f.route) < 2:
         raise ValueError(f"{f.callsign}: route needs at least 2 points, got {len(f.route)}")
@@ -79,7 +79,7 @@ def _flight_commands(f: Flight) -> list[tuple[float, str]]:
         i, p, fl_before = commanded
         sign = "-" if p.fl < fl_before else ""
         # ALT disengages VNAV, so the aircraft keeps that level for the rest of its route.
-        timed.append((leg_times(f)[i - 1], f"ALT {f.callsign} {_fl(p.fl)} {sign}{round(abs(p.vs_fpm)):d}FT/MIN"))
+        timed.append((leg_times(f, wind)[i - 1], f"ALT {f.callsign} {_fl(p.fl)} {sign}{round(abs(p.vs_fpm)):d}FT/MIN"))
     return timed
 
 
@@ -91,7 +91,7 @@ def to_commands(plan: Plan) -> list[tuple[float, str]]:
         lat, lon = plan.airspace.center
         cmds.append((0.0, f"WIND {lat:.5f} {lon:.5f} {o.wind.direction_deg:g} {o.wind.speed_kt:g}KT"))
     for f in plan.flights:
-        cmds += _flight_commands(f)
+        cmds += _flight_commands(f, o.wind)
         t_del = t_end(f, o.wind) + DEL_MARGIN_S
         if t_del <= plan.duration_s:
             cmds.append((t_del, f"DEL {f.callsign}"))
