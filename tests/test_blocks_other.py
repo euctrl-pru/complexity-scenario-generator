@@ -250,3 +250,9 @@ def test_event_flies_the_planned_descent_in_minisky():
     # levels off within 2 NM of the planned end of the descent
     assert geo.distance_nm(first["latitude"], first["longitude"], end.lat, end.lon) < 2
     assert math.isclose(traj["altitude"].iloc[-1], 25000, abs_tol=50)
+
+
+def test_hold_alone_flies_its_laps_in_minisky_without_warnings():
+    """The check compares the first pass of the fix with the planned first arrival, not any later lap."""
+    run = generate(cfg_for(hold(n=3, laps=3, t_start_min=2), duration_min=25))
+    assert run.warnings == []
