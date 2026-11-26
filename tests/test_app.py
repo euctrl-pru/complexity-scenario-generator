@@ -217,7 +217,8 @@ def test_app_draws_blocked_areas_and_shows_the_wind(monkeypatch):
     at.selectbox(key="preset").set_value("sudden_closure").run()
     at.number_input(key="duration_min").set_value(30)
     text = app_view.config_yaml(load_preset("sudden_closure")).replace(
-        "options:\n  resolution: false", "options:\n  wind:\n    direction_deg: 250\n    speed_kt: 30\n  resolution: false")
+        "options:\n  resolution: false",
+        "options:\n  wind:\n    direction_deg: 250\n    speed_kt: 30\n  resolution: false")
     at.text_area(key="yaml").set_value(text)
     at.button(key="generate").click().run()
     assert not at.exception and not at.error and _results_shown(at)

@@ -2,13 +2,14 @@ import math
 
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import LineString, Point
 
 from csgen import geo, timing
 from csgen.compose import compose
 from csgen.config import ConfigError, load_config
 from csgen.model import Airspace, BlockedArea, Flight, RoutePoint
-from csgen.reroute import apply_blocked_areas, avoid, latlon_polygon, local_polygon
+from csgen.reroute import apply_blocked_areas, avoid, latlon_polygon, local_polygon, planned_inside
 from csgen.scenario import to_commands
 
 CENTER = (50.0, 5.0)
@@ -258,3 +259,178 @@ def test_rerouted_climber_keeps_its_levels_and_speeds():
         kept = [(p.lat, p.lon) for p in old.route]
         assert {p.fl for p in f.route if (p.lat, p.lon) not in kept} == {290}  # the level of the leg replaced
         assert [p for p in f.route if (p.lat, p.lon) in kept] == old.route[-len(kept):]
+
+
+# --- several areas, lanes and labels -------------------------------------------------------------------
+
+def inside_any_area(plan, f):
+    return [a.id for a in plan.blocked_areas
+            if planned_inside_area(f, a, plan.options.wind)]
+
+
+def planned_inside_area(f, a, wind=None):
+    from csgen.reroute import planned_inside
+
+    return planned_inside(f, a.polygon, a.fl_min, a.fl_max, a.t_start, a.t_end, wind)
+
+
+def arc_runs(f):
+    """Runs of consecutive route points more than 3 NM off the planned route: the detours' arcs around the
+    areas. The points where a detour leaves and rejoins the route lie on the route as planned, which is a
+    great circle and so up to about 2.5 NM off the straight local line between its points."""
+    planned = LineString(local_xy(f.planned_route))
+    runs, run = [], []
+    for p in f.route:
+        if planned.distance(Point(geo.to_local(CENTER, p.lat, p.lon))) > 3.0:
+            run.append(p)
+        elif run:
+            runs.append(run)
+            run = []
+    return runs + ([run] if run else [])
+
+
+def detour_arcs_inside_labels(plan):
+    """Every rerouted flight's detour arcs (points off its route and the legs between them) lie inside the
+    labels of the areas it is listed for."""
+    labels = {h.id: h.polygon.buffer(1e-6) for h in plan.hotspots if "blocked_area" in h.drivers}
+    owner = {}
+    for h in plan.hotspots:
+        if "blocked_area" in h.drivers:
+            for cs in h.callsigns:
+                owner.setdefault(cs, []).append(h.id)
+    checked = 0
+    for f in plan.flights:
+        if f.planned_route is None or f.callsign not in owner:
+            continue
+        label = shapely.union_all([labels[i] for i in owner[f.callsign]])
+        for run in arc_runs(f):
+            geom = LineString([(p.lon, p.lat) for p in run]) if len(run) > 1 else Point(run[0].lon, run[0].lat)
+            assert label.contains(geom), (f.callsign, owner[f.callsign])
+        checked += 1
+    return checked
+
+
+def test_adjacent_areas_are_avoided_together():
+    plan = compose(cfg_with([stream("s", 0)], [{"id": "A", "center": [0, 18], "radius_nm": 10},
+                                               {"id": "B", "center": [0, -3], "radius_nm": 10}]))
+    # Avoided as one obstacle, the pair is passed on the south (the side away from A): nobody enters either
+    # area, and the true statement about A is the only warning.
+    assert plan.flights and all(inside_any_area(plan, f) == [] for f in plan.flights)
+    assert plan.warnings == ["A: no flight is planned through the blocked area while it is active"]
+    (b,) = plan.hotspots
+    moved = sorted(f.callsign for f in plan.flights if f.planned_route is not None)
+    assert b.id == "B" and sorted(b.callsigns) == moved
+    assert all(max(y for _, y in local_xy(f.route)) < 1 for f in plan.flights if f.planned_route is not None)
+    assert detour_arcs_inside_labels(plan) == len(moved)
+
+
+def test_adjacent_areas_labels_cover_a_detour_around_both():
+    # the stream runs between the two discs: the pair's hull forces it round both, labelled by both
+    plan = compose(cfg_with([stream("s", 0)], [{"id": "A", "center": [0, 12], "radius_nm": 10},
+                                               {"id": "B", "center": [0, -12], "radius_nm": 10}]))
+    assert all(inside_any_area(plan, f) == [] for f in plan.flights)
+    assert plan.warnings == []
+    a, b = plan.hotspots
+    moved = sorted(f.callsign for f in plan.flights if f.planned_route is not None)
+    assert sorted(a.callsigns) == sorted(b.callsigns) == moved
+    assert detour_arcs_inside_labels(plan) == len(moved)
+
+
+def test_a_route_through_two_areas_avoids_both():
+    plan = compose(cfg_with([stream("s", 0)], [{"id": "A", "center": [-40, 0], "radius_nm": 10},
+                                               {"id": "B", "center": [40, 0], "radius_nm": 10}]))
+    assert all(inside_any_area(plan, f) == [] for f in plan.flights)
+    a, b = (next(h for h in plan.hotspots if h.id == i) for i in "AB")
+    assert b.callsigns and set(b.callsigns) <= set(a.callsigns)  # the last flights reach B after the run
+    assert plan.warnings == []
+    assert detour_arcs_inside_labels(plan) == len(a.callsigns)
+
+
+def test_a_detour_into_another_area_is_reverted_and_named(monkeypatch):
+    import csgen.reroute as reroute
+
+    real = reroute._form_groups
+    monkeypatch.setattr(reroute, "_form_groups", lambda areas, center: [g for a in areas for g in real([a], center)])
+    plan = compose(cfg_with([stream("s", 0)], [{"id": "A", "center": [0, 18], "radius_nm": 10},
+                                               {"id": "B", "center": [0, -3], "radius_nm": 10}]))
+    reverted = [w for w in plan.warnings if "could not be rerouted around blocked area A" in w]
+    assert reverted
+    for w in reverted:
+        f = next(f for f in plan.flights if f.callsign == w.split(":")[0])
+        assert f.planned_route is None  # back on its planned route
+    for w in plan.warnings:  # computed on the final plan
+        if "no flight is planned through" in w:
+            area = next(a for a in plan.blocked_areas if w.startswith(a.id + ":"))
+            assert not any(planned_inside_area(f, area) for f in plan.flights)
+
+
+def test_four_streams_around_a_large_disc_get_lanes_inside_the_label():
+    blocks = [stream(f"s{y}", y) for y in (0, 15, 30, 50)]
+    plan = compose(cfg_with(blocks, [{"id": "big", "center": [0, 0], "radius_nm": 40}], duration_min=90))
+    assert plan.warnings == []  # includes planned_conflicts: no unlabelled planned loss of separation
+    (h,) = plan.hotspots
+    assert h.params["ring_nm"] > 20
+    assert {f.block_id for f in plan.flights if f.planned_route is not None} == {"s0", "s15", "s30", "s50"}
+    assert detour_arcs_inside_labels(plan) == len([f for f in plan.flights if f.planned_route is not None])
+
+
+def test_opposite_flows_on_the_same_side_get_separate_lanes():
+    east = stream("east", 2)
+    west = {**stream("west", 9), "through": [80, 9], "track": 270}
+    plan = compose(cfg_with([east, west], [{"id": "a", "center": [0, 0], "radius_nm": 15}]))
+    assert plan.warnings == []
+    arcs = {}
+    for f in plan.flights:
+        if f.planned_route is not None and f.t_entry > 0:
+            (run,) = arc_runs(f)
+            arcs.setdefault(f.block_id, LineString(local_xy(run)))
+    assert set(arcs) == {"east", "west"}
+    assert min(min(y for _, y in r.coords) for r in arcs.values()) > 15  # both pass north
+    assert arcs["east"].distance(arcs["west"]) >= 9.5  # in separate lanes around the area
+    assert detour_arcs_inside_labels(plan) > 0
+
+
+def test_area_touching_the_airspace_boundary():
+    north = {**stream("n", 0), "through": [85, -80], "track": 0}
+    plan = compose(cfg_with([north], [{"id": "edge", "center": [95, 0], "radius_nm": 15}]))
+    assert plan.warnings == []
+    assert all(inside_any_area(plan, f) == [] for f in plan.flights)
+    (h,) = plan.hotspots
+    assert plan.airspace.polygon.buffer(1e-9).contains(h.polygon)
+    assert detour_arcs_inside_labels(plan) > 0
+
+
+def test_concave_user_polygon_is_avoided_around_its_hull():
+    c_shape = [[-20, -20], [20, -20], [20, -10], [-10, -10], [-10, 10], [20, 10], [20, 20], [-20, 20]]
+    plan = compose(cfg_with([stream("s", 0)], [{"id": "c", "polygon": c_shape}]))  # the stream runs into the notch
+    assert plan.warnings == []
+    poly = local_polygon(plan.blocked_areas[0].polygon, CENTER)
+    moved = [f for f in plan.flights if f.planned_route is not None]
+    assert len(moved) >= len(plan.flights) - 2  # the last ones reach the area after the run
+    for f in moved:
+        assert LineString(local_xy(f.route)).distance(poly) >= 5 - 0.5
+    assert detour_arcs_inside_labels(plan) == len(moved)
+
+
+def test_only_flights_whose_route_changed_count_as_rerouted():
+    # Planned on great circles, the stream bows about 2.5 NM north over its 240 NM leg: it enters the disc's
+    # 5 NM margin, but its route (a straight leg in the local frame) clears the detour obstacle: unchanged.
+    plan = compose(cfg_with([stream("s", -16.5)], [{"id": "a", "center": [0, 0], "radius_nm": 10}]))
+    area = plan.blocked_areas[0]
+    guard = latlon_polygon(local_polygon(area.polygon, CENTER).buffer(5), CENTER)
+    assert any(planned_inside(f, guard, 245, 410, 0, 3600, None) for f in plan.flights)
+    assert all(f.planned_route is None for f in plan.flights)
+    assert plan.hotspots == []
+    assert plan.warnings == ["a: no flight is planned through the blocked area while it is active"]
+
+
+def _same(a, b):
+    return [(p.lat, p.lon, p.fl) for p in a] == [(p.lat, p.lon, p.fl) for p in b]
+
+
+def test_split_at_rejects_a_time_past_the_route():
+    from csgen.reroute import RerouteError, _split_at
+
+    f = flight(east_route())
+    with pytest.raises(RerouteError):
+        _split_at(f, timing.t_end(f) + 10, None)

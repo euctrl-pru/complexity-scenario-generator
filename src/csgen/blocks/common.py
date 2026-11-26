@@ -86,14 +86,15 @@ def corridor_hotspot(
     callsigns: list[str],
     params: dict,
 ) -> Hotspot:
-    """Hotspot along a route: corridor clipped to the airspace, level band fl-10..fl+10, the given window."""
+    """Hotspot along a route: corridor clipped to the airspace, level band fl-10..fl+10, the given window.
+    Flagged `no_drift_check`: a corridor has no single point the flights pass."""
     polygon = geo.corridor([(p.lat, p.lon) for p in route], half_width_nm).intersection(ctx.airspace.polygon)
     return Hotspot(
         id=block.id, block_id=block.id, drivers=list(drivers), polygon=polygon,
         fl_min=fl - HOTSPOT_FL_MARGIN, fl_max=fl + HOTSPOT_FL_MARGIN,
         t_start=max(0.0, window[0]), t_end=min(ctx.duration_s, window[1]),
         intensity=effective_intensity(ctx.cfg, block),
-        params=params, callsigns=list(callsigns),
+        params={**params, "no_drift_check": True}, callsigns=list(callsigns),
     )
 
 
@@ -109,7 +110,8 @@ def hotspot_for_point(
     params: dict,
     fl_margin: int = HOTSPOT_FL_MARGIN,
 ) -> Hotspot:
-    """Hotspot around a point: disc clipped to the airspace, level band min(fls)-fl_margin..max(fls)+fl_margin, reference times
+    """Hotspot around a point: disc clipped to the airspace, level band
+    min(fls)-fl_margin..max(fls)+fl_margin, reference times
     -/+ the time to cross the radius (at least 120 s)."""
     lat, lon = geo.to_latlon(ctx.airspace.center, *at_xy)
     margin_s = max(HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM * radius_nm)

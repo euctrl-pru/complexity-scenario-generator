@@ -7,9 +7,11 @@ import math
 import numpy as np
 import pandas as pd
 import shapely
+from scipy.spatial import cKDTree
 
+from csgen.geo import NM_PER_DEG_LAT
 from csgen.model import Flight, Hotspot, Plan
-from csgen.timing import leg_times, positions_at, t_end
+from csgen.timing import leg_times, levels_at, positions_at, t_end
 
 DRIFT_LIMIT_S = 120.0
 PASS_TOL_NM = 2.0  # a later pass of the hotspot centre this close to the closest approach counts as a pass
@@ -142,9 +144,75 @@ def check_run(plan: Plan, traj: pd.DataFrame) -> list[str]:
             warnings.append(
                 f"{h.id}: no aircraft was inside the hotspot's area, level band and time window"
             )
-        if not h.polygon.contains(h.polygon.centroid):
-            continue  # a ring (around a blocked area): no centre the flights pass, no pass time to compare
+        if h.params.get("no_drift_check"):
+            continue  # a ring, corridor or the whole airspace: no point the flights pass, no pass time to compare
         offset = _median_offset_s(plan, h, traj, t)
         if offset is not None and offset > DRIFT_LIMIT_S:
             warnings.append(f"{h.id}: aircraft reach the hotspot a median {offset:.0f} s off the planned time")
     return warnings + _level_warnings(plan, traj, t)
+
+
+PLANNED_SAMPLE_S = 30.0
+PLANNED_SEP_NM = 5.0
+PLANNED_SEP_FL = 10  # 1000 ft
+
+
+def planned_conflicts(plan: Plan) -> list[str]:
+    """Pairs the planning estimate puts closer than 5 NM and 1000 ft at a point inside the airspace but inside
+    no hotspot (polygon, level band and window), sampled every 30 s: one warning per pair of blocks."""
+    lat0, lon0 = plan.airspace.center
+    kx = NM_PER_DEG_LAT * math.cos(math.radians(lat0))
+    grid = np.arange(0.0, plan.duration_s + 1e-9, PLANNED_SAMPLE_S)
+    t_all, x_all, y_all, fl_all, idx_all = [], [], [], [], []
+    for i, f in enumerate(plan.flights):
+        ts = grid[(grid >= f.t_entry) & (grid <= t_end(f, plan.options.wind))]
+        if not len(ts):
+            continue
+        lat, lon = positions_at(f, ts, plan.options.wind)
+        t_all.append(ts)
+        x_all.append((lon - lon0) * kx)
+        y_all.append((lat - lat0) * NM_PER_DEG_LAT)
+        fl_all.append(levels_at(f, ts, plan.options.wind))
+        idx_all.append(np.full(len(ts), i))
+    if not t_all:
+        return []
+    t, x, y, fl, idx = (np.concatenate(v) for v in (t_all, x_all, y_all, fl_all, idx_all))
+    order = np.argsort(t, kind="stable")
+    t, x, y, fl, idx = t[order], x[order], y[order], fl[order], idx[order]
+    bounds = np.flatnonzero(np.diff(t)) + 1
+    hits = []  # (t, a, b, x, y, fl) of the pairs too close
+    for lo, hi in zip(np.r_[0, bounds], np.r_[bounds, len(t)]):
+        if hi - lo < 2:
+            continue
+        pairs = cKDTree(np.column_stack([x[lo:hi], y[lo:hi]])).query_pairs(PLANNED_SEP_NM, output_type="ndarray")
+        if not len(pairs):
+            continue
+        a, b = pairs[:, 0] + lo, pairs[:, 1] + lo
+        close = np.abs(fl[a] - fl[b]) < PLANNED_SEP_FL
+        hits += [(t[i], idx[i], idx[j], (x[i] + x[j]) / 2, (y[i] + y[j]) / 2, (fl[i] + fl[j]) / 2)
+                 for i, j in zip(a[close], b[close])]
+    if not hits:
+        return []
+    ht, ha, hb, hx, hy, hfl = (np.array(v) for v in zip(*hits))
+    lon, lat = lon0 + hx / kx, lat0 + hy / NM_PER_DEG_LAT
+    keep = shapely.contains_xy(plan.airspace.polygon, lon, lat)
+    for h in plan.hotspots:
+        sel = keep & (ht >= h.t_start) & (ht <= h.t_end) & (hfl >= h.fl_min) & (hfl <= h.fl_max)
+        if sel.any():
+            keep[sel] &= ~shapely.contains_xy(h.polygon, lon[sel], lat[sel])
+    found: dict[tuple[str, str], list] = {}
+    for k in np.flatnonzero(keep):
+        fa, fb = plan.flights[ha[k]], plan.flights[hb[k]]
+        if (fa.block_id, fa.callsign) > (fb.block_id, fb.callsign):
+            fa, fb = fb, fa
+        found.setdefault((fa.block_id, fb.block_id), []).append((ht[k], fa.callsign, fb.callsign, hx[k], hy[k], hfl[k]))
+    warnings = []
+    for (ba, bb), rows in sorted(found.items()):
+        rows.sort()
+        t0, _, _, x0, y0, fl0 = rows[0]
+        n = len({(r[1], r[2]) for r in rows})
+        minutes, seconds = divmod(int(round(t0)), 60)
+        warnings.append(f"planned loss of separation outside any hotspot: {n} pairs between blocks {ba} and {bb}, "
+                        f"first at T+{minutes:02d}:{seconds:02d} near local ({x0:.0f}, {y0:.0f}) NM, "
+                        f"FL{int(round(fl0)):03d}")
+    return warnings

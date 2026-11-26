@@ -229,3 +229,12 @@ def test_boundary_evidence_rises_with_intensity():
     low = inside(run_preset("boundary_interactions", intensity=LOW), "crossing")["horizontal"].sum()
     high = inside(run_preset("boundary_interactions", intensity=HIGH), "crossing")["horizontal"].sum()
     assert high > low
+
+
+@pytest.mark.parametrize("name", ["avoidance", "sudden_closure", "narrow_corridor"])
+@pytest.mark.parametrize("intensity", [LOW, HIGH])
+def test_detour_arcs_lie_inside_their_area_labels(name, intensity):
+    from test_reroute import detour_arcs_inside_labels
+
+    plan = run_preset(name, intensity=intensity).plan
+    assert detour_arcs_inside_labels(plan) > 0

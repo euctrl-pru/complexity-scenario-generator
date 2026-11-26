@@ -258,7 +258,8 @@ def build_stream(cfg: StreamConfig, ctx: Ctx) -> BlockOutput:
         fl_min=cfg.fl - 10, fl_max=cfg.fl + 10,
         t_start=float(t_ref[0]), t_end=float(t_ref[-1]),
         intensity=effective_intensity(ctx.cfg, cfg),
-        params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": stream_spacing(cfg, ctx)[0]},
+        params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": stream_spacing(cfg, ctx)[0],
+                "no_drift_check": True},
         callsigns=[f.callsign for f in flights],
     )
     return BlockOutput(flights, [hotspot])

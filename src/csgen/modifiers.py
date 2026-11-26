@@ -429,7 +429,8 @@ def _corridor_hotspots(
                 polygon=part, fl_min=min(levels) - HOTSPOT_FL_MARGIN, fl_max=max(levels) + HOTSPOT_FL_MARGIN,
                 t_start=max(0.0, min(f.t_entry for f in mine)),
                 t_end=min(ctx.duration_s, max(t_end(f, ctx.wind) for f in mine)),
-                intensity=intensity, params=dict(params), callsigns=[f.callsign for f in mine],
+                intensity=intensity, params={**params, "no_drift_check": True},
+                callsigns=[f.callsign for f in mine],
             ))
     return hotspots
 

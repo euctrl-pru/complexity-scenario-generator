@@ -13,7 +13,8 @@ from shapely.geometry import Point, Polygon
 
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
-from csgen.reroute import apply_blocked_areas, area_hotspot, latlon_polygon, prune_hotspots
+from csgen.check import planned_conflicts
+from csgen.reroute import RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots
 
 EXTEND_NM = 20  # routes start and end this far outside the boundary
 DEL_MARGIN_S = 300
@@ -110,7 +111,7 @@ def _wind_hotspot(cfg: ScenarioConfig, airspace: Airspace, duration_s: float, wi
         id=hid, block_id=hid, drivers=["wind"], polygon=airspace.polygon,
         fl_min=airspace.fl_min, fl_max=airspace.fl_max, t_start=0.0, t_end=duration_s,
         intensity=effective_intensity(cfg, _wind_config(cfg)),
-        params={"direction_deg": wind.direction_deg, "speed_kt": wind.speed_kt},
+        params={"direction_deg": wind.direction_deg, "speed_kt": wind.speed_kt, "no_drift_check": True},
         callsigns=[f.callsign for f in flights],
     )
 
@@ -147,20 +148,24 @@ def blocked_areas_of(cfg: ScenarioConfig, airspace: Airspace, duration_s: float)
 def _apply_areas(cfg: ScenarioConfig, airspace: Airspace, areas: list[BlockedArea], wind: Wind | None,
                  flights: list[Flight], hotspots: list[Hotspot], warnings: list[str]):
     """Reroute around the areas, keep the block hotspots true to the rerouted flights, label each area."""
-    flights, rerouted = apply_blocked_areas(flights, areas, airspace, wind, warnings)
+    ring_nm: dict[str, float] = {}
+    flights, rerouted = apply_blocked_areas(flights, areas, airspace, wind, warnings, ring_nm)
     moved = {cs for css in rerouted.values() for cs in css}
     hotspots = prune_hotspots(hotspots, flights, moved, wind, warnings) if moved else hotspots
     for a, area in zip(cfg.blocked_areas, areas):
         if not rerouted[a.id]:
-            warnings.append(f"{a.id}: no flight is planned through the blocked area while it is active")
+            if not any(planned_inside(f, area.polygon, area.fl_min, area.fl_max, area.t_start, area.t_end, wind)
+                       for f in flights):
+                warnings.append(f"{a.id}: no flight is planned through the blocked area while it is active")
             continue
         params = {
             "radius_nm": None if a.polygon is not None else a.radius_at(effective_intensity(cfg, a)),
             "margin_nm": a.margin_nm, "t_start_min": a.t_start_min, "t_end_min": a.t_end_min,
             "settle_min": a.settle_min, "n_rerouted": len(rerouted[a.id]),
         }
+        others = [b for b in areas if b is not area]
         hotspots.append(area_hotspot(area, airspace, a.settle_min * 60.0, effective_intensity(cfg, a),
-                                     rerouted[a.id], params))
+                                     rerouted[a.id], params, ring_nm.get(a.id, RING_NM), others))
     return flights, hotspots
 
 
@@ -199,4 +204,6 @@ def compose(cfg: ScenarioConfig) -> Plan:
         taken = {b.id for b in cfg.blocks} | {x.id for x in cfg.blocked_areas}
         hotspots.append(_wind_hotspot(cfg, airspace, duration_s, wind, flights, taken))
     flights.sort(key=lambda f: (f.t_entry, f.callsign))
-    return Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings)
+    plan = Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings)
+    plan.warnings += planned_conflicts(plan)
+    return plan
