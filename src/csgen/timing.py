@@ -50,26 +50,49 @@ def _legs(route: list[RoutePoint], wind: Wind | None) -> list[tuple[int, float]]
     return legs
 
 
-def vertical_rate_fpm(fl_from: int, fl_to: int, gs_kt: float) -> float:
-    """Climb or descent rate (positive) at groundspeed `gs_kt`."""
+def vertical_rate_fpm(fl_from: int, fl_to: int, gs_kt: float, vs_fpm: float | None = None) -> float:
+    """Climb or descent rate (positive) at groundspeed `gs_kt`, or the commanded rate `vs_fpm` if given."""
+    if vs_fpm is not None:
+        return abs(vs_fpm)
     gradient = CLIMB_FT_PER_NM if fl_to > fl_from else DESCENT_FT_PER_NM
     return gradient * gs_kt / 60.0
+
+
+def turn_cut_nm(a: RoutePoint, b: RoutePoint, c: RoutePoint) -> float:
+    """Path saved at fly-turn point `b` between legs a->b and b->c: the arc of radius b.turn_radius_nm
+    replaces the two tangent segments of length r * tan(turn / 2)."""
+    if b.turn_radius_nm is None:
+        return 0.0
+    change = bearing_deg(b.lat, b.lon, c.lat, c.lon) - bearing_deg(a.lat, a.lon, b.lat, b.lon)
+    turn = abs((change + 180.0) % 360.0 - 180.0)
+    theta = math.radians(min(turn, 179.0))
+    return b.turn_radius_nm * (2.0 * math.tan(theta / 2.0) - theta)
+
+
+def _flown_nm(route: list[RoutePoint], i: int) -> float:
+    """Planned path length of leg i (route[i] -> route[i + 1]): a fly-turn point's cut corner is taken off
+    the leg into it, so the estimate reaches the point's time where the aircraft rolls out of the turn."""
+    a, b = route[i], route[i + 1]
+    dist = distance_nm(a.lat, a.lon, b.lat, b.lon)
+    if i + 2 < len(route):
+        dist = max(0.0, dist - turn_cut_nm(a, b, route[i + 2]))
+    return dist
 
 
 def route_times(route: list[RoutePoint], wind: Wind | None = None, t0: float = 0.0) -> list[float]:
     """Absolute time at each route point for a flight at route[0] at `t0`."""
     times = [t0]
-    for (a, b), (fl, gs) in zip(zip(route, route[1:]), _legs(route, wind)):
-        horizontal = distance_nm(a.lat, a.lon, b.lat, b.lon) / gs * 3600
-        vertical = _vertical_time(fl, b.fl, gs)
+    for i, ((a, b), (fl, gs)) in enumerate(zip(zip(route, route[1:]), _legs(route, wind))):
+        horizontal = _flown_nm(route, i) / gs * 3600
+        vertical = _vertical_time(fl, b.fl, gs, b.vs_fpm)
         times.append(times[-1] + max(horizontal, vertical))
     return times
 
 
-def _vertical_time(fl_from: int, fl_to: int | None, gs_kt: float) -> float:
+def _vertical_time(fl_from: int, fl_to: int | None, gs_kt: float, vs_fpm: float | None = None) -> float:
     if fl_to is None or fl_to == fl_from:
         return 0.0
-    return abs(fl_to - fl_from) * 100 / vertical_rate_fpm(fl_from, fl_to, gs_kt) * 60
+    return abs(fl_to - fl_from) * 100 / vertical_rate_fpm(fl_from, fl_to, gs_kt, vs_fpm) * 60
 
 
 def leg_times(flight: Flight, wind: Wind | None = None) -> list[float]:
@@ -93,11 +116,10 @@ def position_at(flight: Flight, t: float, wind: Wind | None = None) -> tuple[flo
         span = times[i + 1] - times[i]
         dt = min(max(t - times[i], 0.0), span)
         frac = dt / span if span > 0 else 1.0
-        dist = distance_nm(a.lat, a.lon, b.lat, b.lon)
-        lat, lon = destination(a.lat, a.lon, bearing_deg(a.lat, a.lon, b.lat, b.lon), dist * frac)
+        lat, lon = destination(a.lat, a.lon, bearing_deg(a.lat, a.lon, b.lat, b.lon), _flown_nm(route, i) * frac)
         fl = fl_now
         if b.fl is not None and b.fl != fl_now:
-            step = dt * vertical_rate_fpm(fl_now, b.fl, gs) / 60 / 100
+            step = dt * vertical_rate_fpm(fl_now, b.fl, gs, b.vs_fpm) / 60 / 100
             fl = fl_now + math.copysign(min(step, abs(b.fl - fl_now)), b.fl - fl_now)
         return lat, lon, float(fl)
     return route[0].lat, route[0].lon, float(route[0].fl)  # single-point route

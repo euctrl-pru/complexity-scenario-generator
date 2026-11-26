@@ -43,6 +43,11 @@ class RoutePoint:
     fl: int | None = None
     mach: float | None = None
     cas_kt: float | None = None
+    # Level change on the leg into this point flown at this commanded vertical rate (ft/min) instead of
+    # the VNAV path; the point and every later one must keep this level.
+    vs_fpm: float | None = None
+    # Fly-turn waypoint: the turn at this point is flown on an arc of this radius; None -> fly-by.
+    turn_radius_nm: float | None = None
 
 
 @dataclass

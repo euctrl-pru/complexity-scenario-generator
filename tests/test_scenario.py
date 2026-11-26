@@ -5,7 +5,7 @@ import pytest
 from csgen.compose import DEL_MARGIN_S
 from csgen.model import Airspace, Flight, Options, Plan, RoutePoint, Wind
 from csgen.scenario import to_commands, to_scn
-from csgen.timing import t_end
+from csgen.timing import leg_times, t_end
 
 CENTER = (50.0, 5.0)
 
@@ -137,3 +137,52 @@ def test_single_point_route_rejected():
     f.route = f.route[:1]
     with pytest.raises(ValueError, match="STR001"):
         to_commands(make_plan([f]))
+
+
+def descender():
+    """Level at FL390, then a commanded 3000 ft/min descent to FL250 on the leg into the third point."""
+    route = [
+        RoutePoint(50.0, 4.0, fl=390, mach=0.78),
+        RoutePoint(50.0, 4.5, fl=390),
+        RoutePoint(50.0, 5.0, fl=250, vs_fpm=3000.0),
+        RoutePoint(50.0, 6.0, fl=250),
+    ]
+    return Flight("EVT001", "A333", 60.0, route, "e")
+
+
+def test_commanded_descent_is_a_timed_alt_command_at_the_start_of_its_leg():
+    f = descender()
+    cmds = to_commands(make_plan([f]))
+    t_start = leg_times(f)[1]
+    alt = [(t, c) for t, c in cmds if c.startswith("ALT ")]
+    assert alt == [(round(t_start, 2), "ALT EVT001 FL250 -3000FT/MIN")]
+    # no altitude constraint from the descent point on, so VNAV does not start the descent early
+    assert "ADDWPT EVT001 50.00000 4.50000 FL390" in [c for _, c in cmds]
+    assert "ADDWPT EVT001 50.00000 5.00000" in [c for _, c in cmds]
+    assert "ADDWPT EVT001 50.00000 6.00000" in [c for _, c in cmds]
+
+
+def test_level_change_after_a_commanded_one_rejected():
+    f = descender()
+    f.route[3].fl = 300
+    with pytest.raises(ValueError, match="EVT001"):
+        to_commands(make_plan([f]))
+
+
+def test_fly_turn_points_switch_the_waypoint_mode():
+    route = [
+        RoutePoint(50.0, 4.0, fl=310, cas_kt=230),
+        RoutePoint(50.0, 5.0, turn_radius_nm=2.0),
+        RoutePoint(49.9, 5.0, turn_radius_nm=2.0),
+        RoutePoint(49.9, 6.0),
+    ]
+    cmds = [c for _, c in to_commands(make_plan([Flight("HLD001", "A320", 0.0, route, "h")]))]
+    adds = [c for c in cmds if c.startswith("ADDWPT")]
+    assert adds == [
+        "ADDWPT HLD001 FLYTURN",
+        "ADDWPT HLD001 TURNRAD 2NM",
+        "ADDWPT HLD001 50.00000 5.00000",
+        "ADDWPT HLD001 49.90000 5.00000",
+        "ADDWPT HLD001 FLYBY",
+        "ADDWPT HLD001 49.90000 6.00000",
+    ]

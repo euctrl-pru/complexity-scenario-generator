@@ -5,7 +5,7 @@ from __future__ import annotations
 from csgen.compose import DEL_MARGIN_S
 from csgen.geo import bearing_deg
 from csgen.model import Flight, Plan, RoutePoint
-from csgen.timing import t_end
+from csgen.timing import leg_times, t_end
 
 
 def _pos(p: RoutePoint) -> str:
@@ -25,10 +25,10 @@ def _speed(p: RoutePoint) -> str | None:
     return None
 
 
-def _addwpt(callsign: str, p: RoutePoint) -> str:
+def _addwpt(callsign: str, p: RoutePoint, with_level: bool = True) -> str:
     cmd = f"ADDWPT {callsign} {_pos(p)}"
     speed = _speed(p)
-    if p.fl is not None:
+    if p.fl is not None and with_level:
         cmd += f" {_fl(p.fl)}"
         if speed:
             cmd += f" {speed}"
@@ -37,17 +37,50 @@ def _addwpt(callsign: str, p: RoutePoint) -> str:
     return cmd
 
 
-def _flight_commands(f: Flight) -> list[str]:
+def _waypoint_mode(callsign: str, radius_nm: float | None) -> list[str]:
+    if radius_nm is None:
+        return [f"ADDWPT {callsign} FLYBY"]
+    return [f"ADDWPT {callsign} FLYTURN", f"ADDWPT {callsign} TURNRAD {round(radius_nm, 3):g}NM"]
+
+
+def _commanded_level_change(f: Flight) -> tuple[int, RoutePoint, int] | None:
+    """(index, point, level before) of the route point whose level change is flown at a commanded rate."""
+    found, fl = None, f.route[0].fl
+    for i, p in enumerate(f.route[1:], start=1):
+        if p.fl is not None and p.fl != fl:
+            if found is not None:
+                raise ValueError(f"{f.callsign}: no level change allowed after the commanded one at route[{found[0]}]")
+            if p.vs_fpm is not None:
+                found = (i, p, fl)
+            fl = p.fl
+    return found
+
+
+def _flight_commands(f: Flight) -> list[tuple[float, str]]:
+    """(time, command) for one flight: creation and route at t_entry, a commanded level change when due."""
     if len(f.route) < 2:
         raise ValueError(f"{f.callsign}: route needs at least 2 points, got {len(f.route)}")
     p0 = f.route[0]
     if p0.fl is None or _speed(p0) is None:
         raise ValueError(f"{f.callsign}: route[0] needs a level (fl) and a speed (mach or cas_kt)")
+    commanded = _commanded_level_change(f)
     hdg = round(bearing_deg(p0.lat, p0.lon, f.route[1].lat, f.route[1].lon)) % 360
     cmds = [f"CRE {f.callsign} {f.typecode} {_pos(p0)} {hdg} {_fl(p0.fl)} {_speed(p0)}"]
-    cmds += [_addwpt(f.callsign, p) for p in f.route[1:]]
+    radius = None
+    for i, p in enumerate(f.route[1:], start=1):
+        if p.turn_radius_nm != radius:
+            radius = p.turn_radius_nm
+            cmds += _waypoint_mode(f.callsign, radius)
+        # From a commanded level change on, levels are left out: VNAV would otherwise start it early.
+        cmds.append(_addwpt(f.callsign, p, with_level=commanded is None or i < commanded[0]))
     cmds += [f"LNAV {f.callsign} ON", f"VNAV {f.callsign} ON"]
-    return cmds
+    timed = [(f.t_entry, c) for c in cmds]
+    if commanded is not None:
+        i, p, fl_before = commanded
+        sign = "-" if p.fl < fl_before else ""
+        # ALT disengages VNAV, so the aircraft keeps that level for the rest of its route.
+        timed.append((leg_times(f)[i - 1], f"ALT {f.callsign} {_fl(p.fl)} {sign}{round(abs(p.vs_fpm)):d}FT/MIN"))
+    return timed
 
 
 def to_commands(plan: Plan) -> list[tuple[float, str]]:
@@ -58,7 +91,7 @@ def to_commands(plan: Plan) -> list[tuple[float, str]]:
         lat, lon = plan.airspace.center
         cmds.append((0.0, f"WIND {lat:.5f} {lon:.5f} {o.wind.direction_deg:g} {o.wind.speed_kt:g}KT"))
     for f in plan.flights:
-        cmds += [(f.t_entry, c) for c in _flight_commands(f)]
+        cmds += _flight_commands(f)
         t_del = t_end(f, o.wind) + DEL_MARGIN_S
         if t_del <= plan.duration_s:
             cmds.append((t_del, f"DEL {f.callsign}"))

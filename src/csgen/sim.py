@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import sys
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
@@ -81,7 +82,12 @@ def run_scn(
     # The caller's streams, restored around `progress` so a progress bar stays visible.
     out, err = sys.stdout, sys.stderr
     sink = io.StringIO()
-    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink), MiniSky() as rt:
+    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink), warnings.catch_warnings(), MiniSky() as rt:
+        # minisky's waypoint switching computes a bearing to dummy coordinates for aircraft without a next
+        # leg; arccos of 1 + 1e-16 there gives a NaN it discards. Silence just that warning.
+        warnings.filterwarnings(
+            "ignore", message="invalid value encountered in arccos", category=RuntimeWarning, module="minisky.geo"
+        )
         sim, stack, traffic = rt.simulation, rt.commands, rt.traffic
 
         def on_echo(text: str) -> None:

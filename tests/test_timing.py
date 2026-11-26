@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from csgen import geo
@@ -73,3 +75,21 @@ def test_speed_is_inherited_by_later_points():
     f = flight([pt(0, 0, 350, mach=0.78), pt(50, 0, 350), pt(100, 0, 350)])
     t = leg_times(f)
     assert t[2] - t[1] == pytest.approx(t[1] - t[0], rel=0.01)
+
+
+def test_commanded_vertical_rate_sets_the_level_change_time():
+    descent = pt(30, 0, 250)
+    descent.vs_fpm = 3000.0
+    f = flight([pt(0, 0, 390, mach=0.78), pt(10, 0), descent, pt(80, 0)])
+    t = leg_times(f)
+    assert t[2] - t[1] == pytest.approx(14000 / 3000 * 60)  # longer than the 20 NM leg at ~450 kt
+    assert position_at(f, t[1] + 60)[2] == pytest.approx(390 - 30)
+
+
+def test_fly_turn_point_shortens_the_path_by_the_cut_corner():
+    corner = pt(20, 0)
+    corner.turn_radius_nm = 2.0
+    f = flight([pt(0, 0, 310, cas_kt=230), corner, pt(20, -20)])
+    gs = groundspeed_kt(310, None, 230)
+    flown_nm = 40 - 2.0 * (2 - math.pi / 2)  # two 2 NM tangents replaced by a quarter circle
+    assert t_end(f) - 100.0 == pytest.approx(flown_nm / gs * 3600, rel=1e-3)
