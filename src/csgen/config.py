@@ -73,6 +73,8 @@ def _build_block(raw: Any) -> BlockBase:
         return raw
     if not isinstance(raw, dict):
         raise ConfigError(f"block must be a mapping, got {type(raw).__name__}")
+    import csgen.blocks  # noqa: F401  (registers the built-in block types; lazy to avoid an import cycle)
+
     block_id = raw.get("id", "<unnamed>")
     type_name = raw.get("type")
     model = _REGISTRY.get(type_name)
