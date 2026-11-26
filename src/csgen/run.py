@@ -85,5 +85,5 @@ def generate(cfg: ScenarioConfig, *, cap: Cap | None = None, progress: Callable[
         config=cfg, plan=plan, scn=to_scn(plan),
         trajectories=result.trajectories, conflicts=result.conflicts,
         interactions=interactions(result.trajectories, result.conflicts),
-        warnings=check_run(plan, result.trajectories),
+        warnings=list(plan.warnings) + check_run(plan, result.trajectories),
     )

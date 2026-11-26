@@ -145,7 +145,21 @@ def _traffic_layers(generated: Generated, t, t_s: float, fl_range) -> tuple[list
     positions["pos"] = [[x, y] for x, y in zip(positions["longitude"], positions["latitude"])]
     positions["lead"] = [[x, y] for x, y in zip(positions["lead_lon"], positions["lead_lat"])]
 
+    areas = app_view.blocked_area_frame(plan, t_s, fl_range)
+    for part in ("line", "fill", "text"):
+        areas[part] = [sty.closed_rgba(a, part) for a in areas["active"]]
+    areas["tip"] = app_view.blocked_area_tips(areas)
+    areas["tag"] = ["CLOSED" if a else "" for a in areas["active"]]  # the id is on the ring's label and tooltip
+    hatch = app_view.hatch_frame(areas)
+    hatch["colour"] = [sty.closed_rgba(a, "hatch") for a in hatch["active"]]
+
     layers = [
+        # blocked areas under the hotspots: hatched while closed, a faint outline otherwise
+        pdk.Layer("PathLayer", hatch, get_path="path", get_color="colour", width_min_pixels=1),
+        pdk.Layer("PolygonLayer", areas, get_polygon="polygon", stroked=True, filled=True,
+                  get_fill_color="fill", get_line_color="line", line_width_min_pixels=1.5, pickable=True),
+        pdk.Layer("TextLayer", areas, get_position="label_at", get_text="tag", get_color="text", get_size=10,
+                  **_TEXT, get_text_anchor='"middle"', get_alignment_baseline='"center"'),
         pdk.Layer("PolygonLayer", active, get_polygon="polygon", stroked=True, filled=False,
                   get_line_color="glow", line_width_min_pixels=7),
         pdk.Layer("PolygonLayer", hotspots, get_polygon="polygon", stroked=True, filled=True,
@@ -265,9 +279,10 @@ if plan.flights:
     layers, in_view = _traffic_layers(generated, t, t_min * 60, fl_range)
 else:
     layers, in_view = [_message_layer(plan.airspace, "NO TRAFFIC IN THIS SCENARIO")], 0
+wind = app_view.wind_text(plan)
 readout_slot.html(sty.readout(run.config.name, [
     ("Seed", str(run.config.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
-    ("In view", f"{in_view} ac")], live=True, now=_clock(plan, t_min)))
+    *([("Wind", wind)] if wind else []), ("In view", f"{in_view} ac")], live=True, now=_clock(plan, t_min)))
 _map(plan.airspace, layers)
 if not plan.flights:
     with st.container(key="no_traffic"):

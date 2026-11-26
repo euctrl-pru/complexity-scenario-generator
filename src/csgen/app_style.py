@@ -65,6 +65,17 @@ DRIVER_COLOURS: dict[str, str] = dict(zip(DRIVERS, [
 ], strict=True))
 
 
+# Blocked areas: outlined and hatched in the blocked_area driver colour, strong while closed, faint otherwise.
+CLOSED = DRIVER_COLOURS["blocked_area"]
+_CLOSED_ALPHA = {"line": (235, 70), "hatch": (150, 30), "fill": (22, 0), "text": (255, 120)}
+
+
+def closed_rgba(active: bool, part: str) -> list[int]:
+    """Colour of one part ('line', 'hatch', 'fill', 'text') of a blocked area, closed (`active`) or not."""
+    closed, open_ = _CLOSED_ALPHA[part]
+    return rgba(CLOSED, closed if active else open_)
+
+
 def rgba(hex_colour: str, alpha: int = 255) -> list[int]:
     """'#rrggbb' to the [r, g, b, a] list pydeck takes."""
     return [int(hex_colour[i:i + 2], 16) for i in (1, 3, 5)] + [alpha]
@@ -201,7 +212,8 @@ TIMELINE_AXIS_PX = 18  # the chart is fitted to its height, axis included
 
 
 def timeline_chart(frame: pd.DataFrame, now_min: float, duration_min: float) -> alt.LayerChart:
-    """One bar per hotspot over its active window, labelled inside, with a 'now' rule.
+    """One bar per hotspot over its active window, labelled inside, with a 'now' rule. Rows of `kind`
+    'closure' (blocked areas) are drawn as dashed, nearly empty bars: the time an area is closed.
 
     No y axis (labels sit inside the bars), so the x range spans the container like the time slider
     beneath it; the side padding matches the slider's thumb inset so both scales line up.
@@ -218,12 +230,19 @@ def timeline_chart(frame: pd.DataFrame, now_min: float, duration_min: float) -> 
                alt.Tooltip("t_start_min:Q", title="from (min)", format=".0f"),
                alt.Tooltip("t_end_min:Q", title="to (min)", format=".0f"), alt.Tooltip("intensity:Q", format=".2f")]
     base = alt.Chart(frame)
-    bars = base.mark_bar(height=TIMELINE_ROW_PX - 6, cornerRadius=2, fillOpacity=.28, strokeWidth=1).encode(
+    bar = dict(height=TIMELINE_ROW_PX - 6, cornerRadius=2, strokeWidth=1)
+    bars = base.transform_filter("datum.kind != 'closure'").mark_bar(fillOpacity=.28, **bar).encode(
         x=x, x2="t_end_min:Q", y=y, color=colour, stroke=colour, tooltip=tooltip)
+    closures = base.transform_filter("datum.kind == 'closure'").mark_bar(
+        fillOpacity=.08, strokeDash=[4, 3], **bar).encode(
+        x=x, x2="t_end_min:Q", y=y, color=colour, stroke=colour,
+        tooltip=[alt.Tooltip("label:N", title="blocked area"),
+                 alt.Tooltip("t_start_min:Q", title="closed from (min)", format=".0f"),
+                 alt.Tooltip("t_end_min:Q", title="to (min)", format=".0f")])
     labels = base.mark_text(align="left", baseline="middle", dx=6, font=MONO, fontSize=10.5, color=TEXT).encode(
         x="t_start_min:Q", y=y, text="label:N")
     now = alt.Chart(pd.DataFrame({"t": [now_min]})).mark_rule(color=ACCENT, strokeWidth=1.5).encode(x="t:Q")
     height = TIMELINE_ROW_PX * max(1, len(frame)) + TIMELINE_AXIS_PX
     padding = {"left": 6, "right": 6, "top": 2, "bottom": 2}
-    return (alt.layer(bars, labels, now).properties(height=height, padding=padding)
+    return (alt.layer(bars, closures, labels, now).properties(height=height, padding=padding)
             .configure(background="transparent", font=SANS).configure_view(strokeWidth=0))

@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from csgen.geo import destination, distance_nm
-from csgen.model import Airspace, Flight, Options, Plan, RoutePoint
+from csgen.model import Airspace, Flight, Options, Plan, RoutePoint, Wind
 from csgen.scenario import to_commands
 from csgen.sim import CONFLICT_COLUMNS, TRAJ_COLUMNS, SimError, run_scn, simulate
 
@@ -194,3 +194,11 @@ def test_nan_state_from_minisky_raises(monkeypatch):
     monkeypatch.setattr(sim, "_sample", corrupt)
     with pytest.raises(SimError, match="STR001"):
         simulate(make_plan([eastbound()], duration_s=120))
+
+
+def test_tailwind_raises_groundspeed_by_the_wind_speed():
+    """Locks in the WIND command `scenario` writes: 80 kt from the west adds ~80 kt eastbound."""
+    calm = simulate(make_plan([eastbound()], duration_s=300)).trajectories
+    windy = simulate(make_plan([eastbound()], duration_s=300, wind=Wind(270, 80))).trajectories
+    gain = windy.groundspeed.iloc[6:].median() - calm.groundspeed.iloc[6:].median()
+    assert gain == pytest.approx(80, abs=3)

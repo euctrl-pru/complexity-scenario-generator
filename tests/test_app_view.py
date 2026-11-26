@@ -282,3 +282,71 @@ def test_tooltips_are_plain_text_with_user_values_verbatim(crossing_run):
     tips = app_view.aircraft_tips(pos)
     assert all(t.startswith(c) and t.endswith("\n<script>x</script>") for t, c in zip(tips, pos["callsign"]))
     assert app_view.aircraft_tips(pos.iloc[:0]).empty and app_view.hotspot_tips(hs.iloc[:0]).empty
+
+
+@pytest.fixture(scope="module")
+def closure_plan():
+    from csgen.compose import compose
+
+    return compose(load_config({
+        "name": "closure", "duration_min": 60, "airspace": {},
+        "options": {"wind": {"direction_deg": 250, "speed_kt": 45}},
+        "blocks": [{"type": "stream", "id": "s", "through": [-80, 0], "track": 90, "fl": 350, "rate_per_h": 12}],
+        "blocked_areas": [{"id": "shut", "center": [0, 0], "radius_nm": 20, "t_start_min": 20,
+                           "fl_min": 300, "fl_max": 380}],
+    }))
+
+
+def test_blocked_area_frame_is_closed_only_in_its_window_and_band(closure_plan):
+    band = (closure_plan.airspace.fl_min, closure_plan.airspace.fl_max)
+    before, during = (app_view.blocked_area_frame(closure_plan, t, band) for t in (10 * 60, 30 * 60))
+    assert list(before["id"]) == ["shut"] and not before["active"].iloc[0] and during["active"].iloc[0]
+    row = during.iloc[0]
+    assert (row["t_start_min"], row["t_end_min"], row["fl_min"], row["fl_max"]) == (20, 60, 300, 380)
+    assert row["polygon"][0] == list(closure_plan.blocked_areas[0].polygon.exterior.coords[0])
+    assert app_view.blocked_area_frame(closure_plan, 30 * 60, (390, 410)).empty
+    assert list(app_view.blocked_area_frame(closure_plan, 0, (390, 410)).columns) == list(during.columns)
+
+
+def test_hatch_strokes_lie_inside_the_area_and_cover_it(closure_plan):
+    from shapely.geometry import LineString
+
+    poly = closure_plan.blocked_areas[0].polygon
+    paths = app_view.hatch_paths(poly, spacing_nm=6)
+    assert len(paths) >= 6  # a 40 NM disc crossed every 6 NM along its diagonal
+    for p in paths:
+        assert poly.buffer(1e-9).contains(LineString(p))
+        (x0, y0), (x1, y1) = p[0], p[-1]
+        assert (x1 - x0) * (y1 - y0) > 0  # south-west to north-east
+    frame = app_view.hatch_frame(app_view.blocked_area_frame(closure_plan, 30 * 60, (245, 410)))
+    assert len(frame) == len(paths) and frame["active"].all()
+
+
+def test_blocked_area_tips_are_plain_text(closure_plan):
+    areas = app_view.blocked_area_frame(closure_plan, 10 * 60, (245, 410))
+    (tip,) = app_view.blocked_area_tips(areas)
+    assert tip == "shut · blocked area\nFL300–FL380 · closed T+020–T+060 · open now"
+
+
+def test_timeline_has_a_row_per_blocked_area(closure_plan):
+    tl = app_view.timeline_frame(closure_plan)
+    assert list(tl.columns) == app_view.TIMELINE_COLUMNS
+    hot, closed = tl[tl["kind"] == "hotspot"], tl[tl["kind"] == "closure"]
+    assert list(hot["id"]) == [h.id for h in closure_plan.hotspots] and "shut" in set(hot["id"])
+    assert list(closed["id"]) == ["closed:shut"] and closed.iloc[0]["label"] == "shut / closed"
+    assert (closed.iloc[0]["t_start_min"], closed.iloc[0]["t_end_min"]) == (20, 60)
+    assert tl["id"].is_unique
+
+
+def test_ring_hotspot_keeps_its_hole_for_the_map(closure_plan):
+    hs = app_view.hotspot_frame(closure_plan, 30 * 60, (245, 410))
+    ring = hs[hs["id"] == "shut"].iloc[0]["polygon"]
+    outline, hole = ring
+    assert isinstance(outline[0], list) and isinstance(hole[0], list)
+    wind = hs[hs["id"] == "wind"].iloc[0]["polygon"]
+    assert isinstance(wind[0][0], float)  # no hole: a plain outline
+
+
+def test_wind_text(closure_plan, crossing_run):
+    assert app_view.wind_text(closure_plan) == "250°/45 kt"
+    assert app_view.wind_text(crossing_run.plan) is None

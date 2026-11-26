@@ -209,3 +209,31 @@ def test_autorun_respects_the_hosted_cap(monkeypatch):
     assert not at.exception
     assert len(at.error) == 1 and "csgen generate dense_ordered" in at.error[0].value
     assert "generated" not in at.session_state and not _shown(at, "stats")
+
+
+def test_app_draws_blocked_areas_and_shows_the_wind(monkeypatch):
+    decks = _record(monkeypatch, "pydeck_chart")
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.selectbox(key="preset").set_value("sudden_closure").run()
+    at.number_input(key="duration_min").set_value(30)
+    text = app_view.config_yaml(load_preset("sudden_closure")).replace(
+        "options:\n  resolution: false", "options:\n  wind:\n    direction_deg: 250\n    speed_kt: 30\n  resolution: false")
+    at.text_area(key="yaml").set_value(text)
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error and _results_shown(at)
+    at.slider(key="t_min").set_value(25).run()
+    assert not at.exception
+    (deck, *_), _ = decks[-1]
+    layers = {layer.id: layer for layer in deck.layers}
+    tags = [d for layer in deck.layers if layer.type == "TextLayer" for d in _records(layer) if "tag" in d]
+    assert any(d["tag"] == "CLOSED" for d in tags)
+    hatch = [layer for layer in layers.values() if layer.type == "PathLayer" and _records(layer)
+             and "active" in _records(layer)[0]]
+    assert hatch and all(d["active"] for d in _records(hatch[0]))
+    html = " ".join(str(h.proto) for h in at.get("html"))
+    assert "Wind" in html and "250°/30 kt" in html
+
+
+def _records(layer):
+    data = layer.data
+    return data.to_dict("records") if hasattr(data, "to_dict") else list(data or [])

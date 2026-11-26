@@ -109,13 +109,13 @@ def hotspot_for_point(
     params: dict,
     fl_margin: int = HOTSPOT_FL_MARGIN,
 ) -> Hotspot:
-    """Hotspot around a point: disc, level band min(fls)-fl_margin..max(fls)+fl_margin, reference times
+    """Hotspot around a point: disc clipped to the airspace, level band min(fls)-fl_margin..max(fls)+fl_margin, reference times
     -/+ the time to cross the radius (at least 120 s)."""
     lat, lon = geo.to_latlon(ctx.airspace.center, *at_xy)
     margin_s = max(HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM * radius_nm)
     return Hotspot(
         id=block.id, block_id=block.id, drivers=list(drivers),
-        polygon=geo.disc(lat, lon, radius_nm),
+        polygon=geo.disc(lat, lon, radius_nm).intersection(ctx.airspace.polygon),
         fl_min=min(fls) - fl_margin, fl_max=max(fls) + fl_margin,
         t_start=max(0.0, float(np.min(t_ref)) - margin_s),
         t_end=min(ctx.duration_s, float(np.max(t_ref)) + margin_s),

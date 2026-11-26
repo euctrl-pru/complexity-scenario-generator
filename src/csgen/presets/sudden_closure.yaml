@@ -1,0 +1,16 @@
+name: sudden_closure
+duration_min: 120
+intensity: 0.5
+evidence: share_turning
+airspace: {}
+options: {}
+# The avoidance streams with the area closing at minute 20: flights en route divert from where they are,
+# later ones are routed around from the start. The intensity drives the streams' rate. A flight already
+# inside the area when it closes keeps its route, and the run says so in a warning. The disc (radius 12 NM)
+# covers the middle stream; the outer ones pass within its 5 NM margin and are rerouted too.
+blocks:
+  - {type: stream, id: north, through: [-80, 15], track: 90, fl: 350, main: true}
+  - {type: stream, id: middle, through: [-80, 0], track: 90, fl: 350, main: true}
+  - {type: stream, id: south, through: [-80, -15], track: 90, fl: 350, main: true}
+blocked_areas:
+  - {id: closure, center: [0, 0], radius_nm: 12, t_start_min: 20}

@@ -9,8 +9,11 @@ from typing import Callable
 
 import numpy as np
 
-from csgen.config import BlockBase, ConfigError, ScenarioConfig
-from csgen.model import Airspace, Flight, Hotspot, Options, Plan, Wind
+from shapely.geometry import Point, Polygon
+
+from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
+from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
+from csgen.reroute import apply_blocked_areas, area_hotspot, latlon_polygon, prune_hotspots
 
 EXTEND_NM = 20  # routes start and end this far outside the boundary
 DEL_MARGIN_S = 300
@@ -87,9 +90,78 @@ def register(type_name: str, validate: Callable[[ScenarioConfig, BlockBase], Non
     return deco
 
 
-def wind_of(cfg: ScenarioConfig) -> Wind | None:
+def _wind_config(cfg: ScenarioConfig) -> WindConfig | None:
     w = cfg.options.wind
-    return Wind(**w) if w else None
+    return WindConfig.model_validate(w) if isinstance(w, dict) else w
+
+
+def wind_of(cfg: ScenarioConfig) -> Wind | None:
+    w = _wind_config(cfg)
+    if w is None:
+        return None
+    return Wind(w.direction_deg, w.speed_at(effective_intensity(cfg, w)))
+
+
+def _wind_hotspot(cfg: ScenarioConfig, airspace: Airspace, duration_s: float, wind: Wind,
+                  flights: list[Flight], taken: set[str]) -> Hotspot:
+    """The whole airspace, every level, the whole run."""
+    hid = "wind" if "wind" not in taken else "options.wind"
+    return Hotspot(
+        id=hid, block_id=hid, drivers=["wind"], polygon=airspace.polygon,
+        fl_min=airspace.fl_min, fl_max=airspace.fl_max, t_start=0.0, t_end=duration_s,
+        intensity=effective_intensity(cfg, _wind_config(cfg)),
+        params={"direction_deg": wind.direction_deg, "speed_kt": wind.speed_kt},
+        callsigns=[f.callsign for f in flights],
+    )
+
+
+def _area_local_polygon(cfg: ScenarioConfig, a: BlockedAreaConfig) -> Polygon:
+    if a.polygon is not None:
+        poly = Polygon(a.polygon)
+        if not poly.is_valid or poly.area <= 0:
+            raise ConfigError(f"{a.id}.polygon: not a valid simple polygon")
+        return poly
+    return Point(a.center).buffer(a.radius_at(effective_intensity(cfg, a)), quad_segs=12)
+
+
+def blocked_areas_of(cfg: ScenarioConfig, airspace: Airspace, duration_s: float) -> list[BlockedArea]:
+    """The config's blocked areas in (lon, lat), with the airspace band and run end filled in."""
+    areas = []
+    for a in cfg.blocked_areas:
+        poly = latlon_polygon(_area_local_polygon(cfg, a), airspace.center)
+        if not poly.intersects(airspace.polygon):
+            field = "polygon" if a.polygon is not None else "center"
+            raise ConfigError(f"{a.id}.{field}: the blocked area lies wholly outside the airspace")
+        fl_min = airspace.fl_min if a.fl_min is None else a.fl_min
+        fl_max = airspace.fl_max if a.fl_max is None else a.fl_max
+        for name, fl in (("fl_min", fl_min), ("fl_max", fl_max)):
+            if not airspace.fl_min <= fl <= airspace.fl_max:
+                raise ConfigError(f"{a.id}.{name}: FL{fl} is outside the airspace band "
+                                  f"FL{airspace.fl_min}-FL{airspace.fl_max}")
+        t0 = a.t_start_min * 60.0
+        t1 = duration_s if a.t_end_min is None else min(a.t_end_min * 60.0, duration_s)
+        areas.append(BlockedArea(a.id, poly, fl_min, fl_max, t0, max(t0, t1), a.margin_nm))
+    return areas
+
+
+def _apply_areas(cfg: ScenarioConfig, airspace: Airspace, areas: list[BlockedArea], wind: Wind | None,
+                 flights: list[Flight], hotspots: list[Hotspot], warnings: list[str]):
+    """Reroute around the areas, keep the block hotspots true to the rerouted flights, label each area."""
+    flights, rerouted = apply_blocked_areas(flights, areas, airspace, wind, warnings)
+    moved = {cs for css in rerouted.values() for cs in css}
+    hotspots = prune_hotspots(hotspots, flights, moved, wind, warnings) if moved else hotspots
+    for a, area in zip(cfg.blocked_areas, areas):
+        if not rerouted[a.id]:
+            warnings.append(f"{a.id}: no flight is planned through the blocked area while it is active")
+            continue
+        params = {
+            "radius_nm": None if a.polygon is not None else a.radius_at(effective_intensity(cfg, a)),
+            "margin_nm": a.margin_nm, "t_start_min": a.t_start_min, "t_end_min": a.t_end_min,
+            "settle_min": a.settle_min, "n_rerouted": len(rerouted[a.id]),
+        }
+        hotspots.append(area_hotspot(area, airspace, a.settle_min * 60.0, effective_intensity(cfg, a),
+                                     rerouted[a.id], params))
+    return flights, hotspots
 
 
 def compose(cfg: ScenarioConfig) -> Plan:
@@ -104,6 +176,8 @@ def compose(cfg: ScenarioConfig) -> Plan:
         if block.type in _VALIDATORS:
             _VALIDATORS[block.type](cfg, block)
         validate_modifiers(cfg, block)
+    duration_s = cfg.duration_min * 60.0
+    areas = blocked_areas_of(cfg, airspace, duration_s)
 
     wind = wind_of(cfg)
     o = cfg.options
@@ -111,12 +185,18 @@ def compose(cfg: ScenarioConfig) -> Plan:
         resolution=o.resolution, sim_dt_s=o.sim_dt_s, sample_s=o.sample_s,
         start_time=datetime.fromisoformat(o.start_time), wind=wind,
     )
-    ctx = Ctx(cfg, airspace, cfg.duration_min * 60.0, np.random.default_rng(cfg.seed), wind)
+    ctx = Ctx(cfg, airspace, duration_s, np.random.default_rng(cfg.seed), wind)
     flights: list[Flight] = []
     hotspots: list[Hotspot] = []
     for block in cfg.blocks:
         out = apply_modifiers(block, _BUILDERS[block.type](block, ctx), ctx)
         flights += out.flights
         hotspots += out.hotspots
+    warnings: list[str] = []
+    if areas:
+        flights, hotspots = _apply_areas(cfg, airspace, areas, wind, flights, hotspots, warnings)
+    if wind is not None and wind.speed_kt > 0:
+        taken = {b.id for b in cfg.blocks} | {x.id for x in cfg.blocked_areas}
+        hotspots.append(_wind_hotspot(cfg, airspace, duration_s, wind, flights, taken))
     flights.sort(key=lambda f: (f.t_entry, f.callsign))
-    return Plan(cfg.name, cfg.seed, airspace, ctx.duration_s, flights, hotspots, [], options)
+    return Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings)

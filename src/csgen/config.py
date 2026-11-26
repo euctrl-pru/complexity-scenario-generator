@@ -31,13 +31,74 @@ class AirspaceConfig(BaseModel):
     fl_max: int = 410
 
 
+class WindConfig(BaseModel):
+    """Constant wind for the whole run, blowing *from* `direction_deg`."""
+
+    model_config = ConfigDict(extra="forbid")
+    direction_deg: float = 270
+    speed_kt: float | None = Field(None, ge=0.0)  # None -> lerp(0, 120, intensity)
+    intensity: float = Field(0.5, ge=0.0, le=1.0)
+    main: bool = False
+
+    def speed_at(self, intensity: float) -> float:
+        return lerp(0.0, 120.0, intensity) if self.speed_kt is None else self.speed_kt
+
+
 class OptionsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resolution: bool = False
     sim_dt_s: float = 5.0
     sample_s: float = 5.0
     start_time: str = "2026-01-01T00:00:00Z"
-    wind: dict | None = None  # WindConfig arrives in a later task
+    wind: WindConfig | None = None
+
+
+class BlockedAreaConfig(BaseModel):
+    """A closed region: flights planned through it while it is active are rerouted around it."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    center: tuple[float, float] = (0.0, 0.0)  # local NM
+    radius_nm: float | None = Field(None, gt=0.0)  # None -> lerp(10, 40, intensity)
+    polygon: list[tuple[float, float]] | None = None  # local NM; overrides center/radius
+    fl_min: int | None = None  # None -> airspace band
+    fl_max: int | None = None
+    t_start_min: float = Field(0, ge=0.0)
+    t_end_min: float | None = None  # None -> end of the run
+    intensity: float = Field(0.5, ge=0.0, le=1.0)
+    main: bool = False
+    margin_nm: float = Field(5, ge=0.0)  # detours keep this far from the area
+    settle_min: float = Field(20, ge=0.0)  # a mid-run closure is labelled until the flow has settled
+
+    @field_validator("polygon")
+    @classmethod
+    def _enough_points(cls, v: list[tuple[float, float]] | None) -> list[tuple[float, float]] | None:
+        if v is not None and len(v) < 3:
+            raise ValueError(f"needs at least 3 points, got {len(v)}")
+        return v
+
+    @model_validator(mode="after")
+    def _ordered(self) -> BlockedAreaConfig:
+        if self.t_end_min is not None and self.t_end_min <= self.t_start_min:
+            raise ValueError(f"t_end_min: must be after t_start_min ({self.t_start_min:g}), got {self.t_end_min:g}")
+        if self.fl_min is not None and self.fl_max is not None and self.fl_max < self.fl_min:
+            raise ValueError(f"fl_max: must be >= fl_min ({self.fl_min}), got {self.fl_max}")
+        return self
+
+    def radius_at(self, intensity: float) -> float:
+        return lerp(10.0, 40.0, intensity) if self.radius_nm is None else self.radius_nm
+
+
+def _build_blocked_area(raw: Any) -> BlockedAreaConfig:
+    if isinstance(raw, BlockedAreaConfig):
+        return raw
+    if not isinstance(raw, dict):
+        raise ConfigError(f"blocked area must be a mapping, got {type(raw).__name__}")
+    area_id = raw.get("id", "<unnamed>")
+    try:
+        return BlockedAreaConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(_format_errors(exc, prefix=f"{area_id}.")) from exc
 
 
 class ModifierConfig(BaseModel):
@@ -163,7 +224,7 @@ class ScenarioConfig(BaseModel):
     airspace: AirspaceConfig
     options: OptionsConfig
     blocks: list[SerializeAsAny[BlockBase]]
-    blocked_areas: list[dict] = []  # BlockedAreaConfig arrives in a later task
+    blocked_areas: list[BlockedAreaConfig] = []
     variants: dict[str, list[SerializeAsAny[BlockBase]]] | None = None
     evidence: str | None = None  # statistic a preset's acceptance test checks
     meta: dict | None = None  # written into bundles (versions, warnings); ignored by the generator
@@ -172,6 +233,13 @@ class ScenarioConfig(BaseModel):
     @classmethod
     def _dispatch_blocks(cls, v: Any) -> Any:
         return _build_blocks(v)
+
+    @field_validator("blocked_areas", mode="before")
+    @classmethod
+    def _dispatch_blocked_areas(cls, v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        return [_build_blocked_area(a) for a in v]
 
     @field_validator("variants", mode="before")
     @classmethod
@@ -187,6 +255,10 @@ class ScenarioConfig(BaseModel):
             if b.id in seen:
                 raise ValueError(f"duplicate block id {b.id!r}")
             seen.add(b.id)
+        for a in self.blocked_areas:
+            if a.id in seen:
+                raise ValueError(f"{a.id}.id: blocked area id {a.id!r} is already used by a block or another area")
+            seen.add(a.id)
         return self
 
 

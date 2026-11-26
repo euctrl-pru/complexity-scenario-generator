@@ -14,14 +14,15 @@ from csgen import geo
 
 if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module free of it
     from csgen.config import ScenarioConfig
-    from csgen.model import Airspace, Hotspot, Plan
+    from csgen.model import Airspace, BlockedArea, Hotspot, Plan
     from csgen.run import Run
 
 T = TypeVar("T")
 
 PATH_EVERY_S = 30
 HOTSPOT_TABLE_COLUMNS = ["id", "drivers", "FL band", "start", "end", "intensity", "aircraft"]
-TIMELINE_COLUMNS = ["id", "label", "driver", "t_start_min", "t_end_min", "intensity"]
+TIMELINE_COLUMNS = ["id", "label", "driver", "t_start_min", "t_end_min", "intensity", "kind"]
+HATCH_NM = 6  # spacing of the hatch lines drawn across a blocked area
 
 
 def _in_band(traj: pd.DataFrame, fl_range: tuple[int, int]) -> pd.Series:
@@ -148,18 +149,105 @@ def hotspot_label(h: Hotspot) -> str:
 
 
 def timeline_frame(plan: Plan) -> pd.DataFrame:
-    """One row per hotspot: its active window in minutes from start, coloured by its first driver."""
+    """One row per hotspot (`kind` 'hotspot'): its active window in minutes from start, coloured by its first
+    driver; then one row per blocked area (`kind` 'closure', id 'closed:<area id>') over the time it is
+    closed."""
     rows = [
-        [h.id, hotspot_label(h), h.drivers[0], h.t_start / 60, h.t_end / 60, h.intensity]
+        [h.id, hotspot_label(h), h.drivers[0], h.t_start / 60, h.t_end / 60, h.intensity, "hotspot"]
         for h in plan.hotspots
     ]
+    rows += [
+        [f"closed:{a.id}", f"{a.id} / closed", "blocked_area", a.t_start / 60, a.t_end / 60, None, "closure"]
+        for a in plan.blocked_areas
+    ]
     return pd.DataFrame(rows, columns=TIMELINE_COLUMNS)
+
+
+def hatch_paths(polygon, spacing_nm: float = HATCH_NM) -> list[list[list[float]]]:
+    """Parallel diagonal strokes (south-west to north-east, `spacing_nm` apart) clipped to `polygon`
+    ((lon, lat)), as [[lon, lat], [lon, lat]] paths: the "closed" pattern of a blocked area."""
+    from shapely.geometry import LineString
+
+    minx, miny, maxx, maxy = polygon.bounds
+    kx = geo.NM_PER_DEG_LAT * math.cos(math.radians((miny + maxy) / 2))  # NM per degree of longitude
+    w, h = (maxx - minx) * kx, (maxy - miny) * geo.NM_PER_DEG_LAT
+    reach = w + h
+
+    def lonlat(x_nm: float, y_nm: float) -> tuple[float, float]:  # NM from the south-west corner
+        return minx + x_nm / kx, miny + y_nm / geo.NM_PER_DEG_LAT
+
+    paths = []
+    for c in np.arange(-h + spacing_nm / 2, w, spacing_nm):  # the line x - y = c
+        cut = LineString([lonlat(c - reach, -reach), lonlat(c + reach, reach)]).intersection(polygon)
+        paths += [[list(xy) for xy in g.coords] for g in getattr(cut, "geoms", [cut])
+                  if isinstance(g, LineString) and not g.is_empty]
+    return paths
+
+
+def blocked_area_frame(plan: Plan, t_s: float, fl_range: tuple[int, int]) -> pd.DataFrame:
+    """Blocked areas whose level band overlaps fl_range: outline, hatch strokes, closed at t_s or not.
+
+    `label_at` is [lon, lat], the centre of the outline's bounding box: the "closed" mark sits on the hatch.
+    """
+    rows = [
+        {
+            "id": a.id,
+            "fl_min": a.fl_min,
+            "fl_max": a.fl_max,
+            "t_start_min": a.t_start / 60,
+            "t_end_min": a.t_end / 60,
+            "active": a.t_start <= t_s <= a.t_end,
+            "polygon": [list(c) for c in a.polygon.exterior.coords],
+            "hatch": hatch_paths(a.polygon),
+            "label_at": [(a.polygon.bounds[0] + a.polygon.bounds[2]) / 2,
+                         (a.polygon.bounds[1] + a.polygon.bounds[3]) / 2],
+        }
+        for a in plan.blocked_areas
+        if a.fl_min <= fl_range[1] and a.fl_max >= fl_range[0]
+    ]
+    return pd.DataFrame(rows, columns=["id", "fl_min", "fl_max", "t_start_min", "t_end_min", "active", "polygon",
+                                       "hatch", "label_at"])
+
+
+def blocked_area_tips(areas: pd.DataFrame) -> pd.Series:
+    """Map tooltip per `blocked_area_frame` row, as plain text (see `hotspot_tips`)."""
+    tips = [
+        f"{i} · blocked area\nFL{int(lo)}–FL{int(hi)} · closed T+{t0:03.0f}–T+{t1:03.0f}"
+        + ("" if a else " · open now")
+        for i, lo, hi, t0, t1, a in zip(areas["id"], areas["fl_min"], areas["fl_max"], areas["t_start_min"],
+                                        areas["t_end_min"], areas["active"])
+    ]
+    return pd.Series(tips, index=areas.index, dtype=object)
+
+
+def hatch_frame(areas: pd.DataFrame) -> pd.DataFrame:
+    """One row per hatch stroke of a `blocked_area_frame`: `path` and the area's `active` flag."""
+    rows = [(p, a) for paths, a in zip(areas["hatch"], areas["active"]) for p in paths]
+    return pd.DataFrame(rows, columns=["path", "active"])
+
+
+def wind_text(plan: Plan) -> str | None:
+    """'270°/80 kt' (from where it blows / speed), or None without wind."""
+    w = plan.options.wind
+    if w is None:
+        return None
+    return f"{w.direction_deg % 360:03.0f}°/{w.speed_kt:.0f} kt"
+
+
+def _deck_polygon(polygon) -> list:
+    """deck.gl polygon: the outline's [lon, lat] points, or [outline, hole, ...] rings when it has holes (the
+    ring around a blocked area)."""
+    outline = [list(c) for c in polygon.exterior.coords]
+    if not polygon.interiors:
+        return outline
+    return [outline] + [[list(c) for c in ring.coords] for ring in polygon.interiors]
 
 
 def hotspot_frame(plan: Plan, t_s: float, fl_range: tuple[int, int]) -> pd.DataFrame:
     """Hotspots whose level band overlaps fl_range: outline coords, id, drivers, intensity, active at t_s.
 
-    `driver` is the first driver (the one the hotspot is coloured by); `label` lists them all;
+    `polygon` is the outline, or the outline and its holes (see `_deck_polygon`). `driver` is the first
+    driver (the one the hotspot is coloured by); `label` lists them all;
     `label_at` is [lon, lat], the outline's north-east bounding corner: a map label there sits clear of
     flows through the hotspot's centre.
     """
@@ -173,7 +261,7 @@ def hotspot_frame(plan: Plan, t_s: float, fl_range: tuple[int, int]) -> pd.DataF
             "fl_min": h.fl_min,
             "fl_max": h.fl_max,
             "active": h.t_start <= t_s <= h.t_end,
-            "polygon": [list(c) for c in h.polygon.exterior.coords],
+            "polygon": _deck_polygon(h.polygon),
             "label_at": [h.polygon.bounds[2], h.polygon.bounds[3]],
         }
         for h in plan.hotspots

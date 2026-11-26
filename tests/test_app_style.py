@@ -45,3 +45,26 @@ def test_app_style_does_not_import_streamlit():
 def test_map_tooltip_is_a_text_sink():
     # deck.gl sets `text` tooltips as text; an `html` template would parse the tip column as markup
     assert app_style.MAP_TOOLTIP["text"] == "{tip}" and "html" not in app_style.MAP_TOOLTIP
+
+
+def test_closed_areas_are_strong_while_closed_and_faint_otherwise():
+    for part in ("line", "hatch", "text"):
+        closed, open_ = app_style.closed_rgba(True, part), app_style.closed_rgba(False, part)
+        assert closed[:3] == open_[:3] == app_style.rgba(app_style.DRIVER_COLOURS["blocked_area"])[:3]
+        assert closed[3] > open_[3] > 0
+    assert app_style.closed_rgba(False, "fill")[3] == 0
+
+
+def test_timeline_draws_closures_as_dashed_bars():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        ["x", "x", "crossing", 0.0, 30.0, 0.5, "hotspot"],
+        ["closed:a", "a / closed", "blocked_area", 20.0, 60.0, None, "closure"],
+    ], columns=["id", "label", "driver", "t_start_min", "t_end_min", "intensity", "kind"])
+    spec = app_style.timeline_chart(frame, 10, 60).to_dict()
+    marks = [layer["mark"] for layer in spec["layer"]]
+    filters = [t["filter"] for layer in spec["layer"] for t in layer.get("transform", [])]
+    assert "datum.kind == 'closure'" in filters and "datum.kind != 'closure'" in filters
+    dashed = [m for m in marks if isinstance(m, dict) and m.get("strokeDash")]
+    assert len(dashed) == 1 and dashed[0]["type"] == "bar"

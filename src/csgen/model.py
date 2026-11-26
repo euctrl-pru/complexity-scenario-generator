@@ -85,6 +85,7 @@ class BlockedArea:
     fl_max: int
     t_start: float
     t_end: float
+    margin_nm: float = 5.0  # detours keep this far from the polygon
 
 
 @dataclass
@@ -112,3 +113,4 @@ class Plan:
     hotspots: list[Hotspot]
     blocked_areas: list[BlockedArea]
     options: Options
+    warnings: list[str] = field(default_factory=list)  # from compose, e.g. flights that could not be rerouted

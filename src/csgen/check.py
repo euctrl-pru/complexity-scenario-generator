@@ -142,6 +142,8 @@ def check_run(plan: Plan, traj: pd.DataFrame) -> list[str]:
             warnings.append(
                 f"{h.id}: no aircraft was inside the hotspot's area, level band and time window"
             )
+        if not h.polygon.contains(h.polygon.centroid):
+            continue  # a ring (around a blocked area): no centre the flights pass, no pass time to compare
         offset = _median_offset_s(plan, h, traj, t)
         if offset is not None and offset > DRIFT_LIMIT_S:
             warnings.append(f"{h.id}: aircraft reach the hotspot a median {offset:.0f} s off the planned time")

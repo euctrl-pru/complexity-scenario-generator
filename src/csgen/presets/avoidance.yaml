@@ -1,0 +1,15 @@
+name: avoidance
+duration_min: 120
+intensity: 0.5
+evidence: route_deviation_nm
+airspace: {}
+options: {}
+# Three parallel streams 15 NM apart, a blocked disc on the middle one for the whole run (radius follows
+# the intensity). The streams' through points lie upstream of the area so that no aircraft is created
+# inside it at t=0.
+blocks:
+  - {type: stream, id: north, through: [-80, 15], track: 90, fl: 350, rate_per_h: 12}
+  - {type: stream, id: middle, through: [-80, 0], track: 90, fl: 350, rate_per_h: 12}
+  - {type: stream, id: south, through: [-80, -15], track: 90, fl: 350, rate_per_h: 12}
+blocked_areas:
+  - {id: closed, center: [0, 0], main: true}

@@ -125,6 +125,29 @@ def positions_at(flight: Flight, ts: np.ndarray, wind: Wind | None = None) -> tu
     return _destinations(a_lat, a_lon, brg, dist)
 
 
+def levels_at(flight: Flight, ts: np.ndarray, wind: Wind | None = None) -> np.ndarray:
+    """Planned flight level at times `ts` within [t_entry, t_end] (vectorised `position_at` level)."""
+    route = flight.route
+    ts = np.asarray(ts, dtype=float)
+    out = np.full(len(ts), float(route[0].fl))
+    if len(route) < 2:
+        return out
+    times = leg_times(flight, wind)
+    for i, (fl_now, gs) in enumerate(_legs(route, wind)):
+        b = route[i + 1]
+        last = i == len(route) - 2
+        sel = (ts >= times[i]) & ((ts <= times[i + 1]) | last)
+        if not sel.any():
+            continue
+        if b.fl is None or b.fl == fl_now:
+            out[sel] = fl_now
+            continue
+        dt = np.clip(ts[sel] - times[i], 0.0, times[i + 1] - times[i])
+        step = np.minimum(dt * vertical_rate_fpm(fl_now, b.fl, gs, b.vs_fpm) / 60 / 100, abs(b.fl - fl_now))
+        out[sel] = fl_now + math.copysign(1.0, b.fl - fl_now) * step
+    return out
+
+
 def _destinations(lat, lon, bearing, dist_nm) -> tuple[np.ndarray, np.ndarray]:
     """Vectorised `geo.destination`."""
     p1, lam1 = np.radians(lat), np.radians(lon)

@@ -43,6 +43,16 @@ def test_timing_drift_warned(crossing_run):
     assert any(h.id in w and "300 s" in w for w in warnings)
 
 
+def test_timing_drift_not_checked_for_a_ring(crossing_run):
+    """A ring's centre (the blocked area) is never passed, so it has no pass time to compare."""
+    plan = copy.deepcopy(crossing_run.plan)
+    h = plan.hotspots[0]
+    h.polygon = h.polygon.buffer(0.3).difference(h.polygon.buffer(-0.05))
+    traj = crossing_run.trajectories.copy()
+    traj["timestamp"] = traj["timestamp"] + pd.Timedelta(300, "s")
+    assert not any("off the planned time" in w for w in check_run(plan, traj))
+
+
 def test_hotspot_without_callsigns_skipped(crossing_run):
     plan = copy.deepcopy(crossing_run.plan)
     plan.hotspots[0].callsigns = []
