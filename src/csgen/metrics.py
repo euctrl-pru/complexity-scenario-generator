@@ -43,6 +43,8 @@ def _sample_timestamps(ts: pd.Series, step_s: float) -> np.ndarray:
     """Unique timestamps whose offset from the first one is a multiple of step_s."""
     uniq = ts.drop_duplicates().sort_values()
     offset_s = (uniq - uniq.iloc[0]).dt.total_seconds().to_numpy()
+    if len(offset_s) > 1 and np.diff(offset_s).min() > step_s + 1e-6:
+        return uniq.tolist()  # sampled more coarsely than step_s: use every sample
     k = np.round(offset_s / step_s)
     keep = np.isclose(offset_s, k * step_s, atol=1e-6)
     return uniq[keep].tolist()

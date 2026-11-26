@@ -31,7 +31,6 @@ def test_pair_within_box_is_reported_once_per_step():
     out = interactions(pair())
     assert len(out) == 3
     assert list(out.columns) == INTERACTION_COLUMNS
-    assert out["h_sep_nm"].iloc[0] == np.float64(out["h_sep_nm"].iloc[0])
     assert abs(out["h_sep_nm"].iloc[0] - 10.0) < 0.1
 
 
@@ -108,3 +107,48 @@ def test_output_dtypes_with_rows():
 def test_phase():
     p = phase(pd.Series([600.0, 500.0, 0.0, -500.0, -700.0]))
     assert p.tolist() == ["climb", "level", "level", "level", "descent"]
+
+
+def test_coarse_irregular_sampling_uses_every_sample():
+    assert len(interactions(pair(times=(0, 40, 80, 120)), step_s=30)) == 4
+
+
+def test_conflict_kind_flagged_separately():
+    conf = pd.DataFrame({"timestamp": [T0], "callsign_a": ["BBB"], "callsign_b": ["AAA"],
+                         "kind": ["conflict"]})
+    out = interactions(pair(), conf)
+    assert out["conflict"].tolist() == [True, False, False]
+    assert not out["los"].any()
+
+
+def test_midpoint_values():
+    out = interactions(pair(a={"alt": 34000.0}, b={"alt": 36000.0}, times=(0,)))
+    r = out.iloc[0]
+    assert r.altitude == 35000.0 and r.v_sep_ft == 2000.0
+    assert abs(r.latitude - 50.0) < 1e-9
+    assert abs(r.longitude - (4.0 + 5.0 * NM_DEG / np.cos(np.radians(50.0)))) < 1e-9
+
+
+def test_box_boundaries():
+    assert len(interactions(pair(sep=19.9, times=(0,)))) == 1
+    assert len(interactions(pair(sep=20.1, times=(0,)))) == 0
+    assert len(interactions(pair(b={"alt": 35000.0 + 3000.0}, times=(0,)))) == 1
+    assert len(interactions(pair(b={"alt": 35000.0 + 3001.0}, times=(0,)))) == 0
+
+
+def test_north_south_pair():
+    rows = [ac("AAA", 0, trk=0.0), ac("BBB", 0, trk=180.0)]
+    rows[1]["latitude"] = 50.0 + 10 * NM_DEG  # B is 10 NM north of A
+    out = interactions(pd.DataFrame(rows))
+    assert abs(out["h_sep_nm"].iloc[0] - 10.0) < 0.05
+    assert out["closure_kt"].iloc[0] > 0  # A north-bound, B south-bound: closing
+    rows[0]["track"], rows[1]["track"] = 180.0, 0.0
+    assert interactions(pd.DataFrame(rows))["closure_kt"].iloc[0] < 0
+
+
+def test_duplicate_callsign_keeps_first_row():
+    df = pair(times=(0,))
+    dup = df.iloc[[0]].copy()
+    dup["longitude"] += 5.0  # a second AAA row 5 NM+ away, would change the separation
+    out = interactions(pd.concat([df, dup], ignore_index=True))
+    assert len(out) == 1 and abs(out["h_sep_nm"].iloc[0] - 10.0) < 0.1
