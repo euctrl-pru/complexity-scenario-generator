@@ -112,13 +112,15 @@ def test_sudden_closure_empties_the_area_and_turns_traffic_in_the_ring(intensity
     assert (t < 20 * 60).any()
     assert not (t > 25 * 60).any()
     ring = _hotspot(run, area.id)
-    assert (ring.t_start, ring.t_end) == (20 * 60, 40 * 60)
+    assert (ring.t_start, ring.t_end) == (20 * 60, 40 * 60)  # closed until the end of the 40 min run
+    settle = ring.params["settle_until"]
+    assert settle == 40 * 60
 
     def turning(cells):
         return float((cells["share_turning"] * cells["count"]).sum() / cells["count"].sum())
 
     before = turning(_cells(run, replace(ring, t_start=0, t_end=20 * 60), (0, 20 * 60)))
-    during = turning(_cells(run, ring, (20 * 60, 40 * 60)))
+    during = turning(_cells(run, ring, (20 * 60, settle)))
     assert during > before, (before, during)
 
 

@@ -51,8 +51,10 @@ def inside(run: Run, hotspot_id: str, margin_nm: float = 0.0) -> pd.DataFrame:
 
 
 def outside(run: Run, margin_nm: float = 0.0) -> pd.DataFrame:
-    """Interactions inside no hotspot."""
+    """Interactions inside no hotspot (the airspace-wide wind hotspot does not count)."""
     mask = np.zeros(len(run.interactions), dtype=bool)
     for h in run.plan.hotspots:
+        if h.drivers == ["wind"]:
+            continue
         mask |= _mask(run, h, margin_nm)
     return run.interactions[~mask]

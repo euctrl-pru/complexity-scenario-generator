@@ -32,7 +32,7 @@ SAMPLE_S = 5.0  # planned positions are checked against areas and hotspots this 
 RING_NM = 20.0  # an area's label is the area grown by this much, minus the area
 MIN_MARGIN_NM = 0.5  # a route point this close to the area cannot be detoured from
 SAME_TRACK_DEG = 30.0  # flights whose tracks at the area differ by less than this share lanes
-LANE_LEVEL_FL = 20  # flights whose levels are within this of each other share lanes
+LANE_LEVEL_FL = 10  # flights less than this apart vertically (1000 ft) share lanes
 LANE_SEP_NM = 10.0  # opposite-direction lanes on one side are at least this far apart
 NEIGHBOUR_NM = 6.0  # a flight not rerouted this close to a detour's lane is moved out into its own lane
 RING_BEYOND_LANE_NM = 5.0  # an area's label reaches this far beyond its outermost detour lane
@@ -368,9 +368,10 @@ def _clusters(values: list[float], gap: float, period: float | None = None) -> l
 
 
 def _lane_groups(cands: list[_Candidate]) -> dict[tuple, list[_Candidate]]:
-    """Flights sharing lanes: similar canonical track, same canonical side, levels within LANE_LEVEL_FL."""
+    """Flights sharing lanes: similar canonical track, same canonical side, levels chained less than
+    LANE_LEVEL_FL apart (vertically separated flights never push each other out)."""
     tracks = _clusters([c.track_deg for c in cands], SAME_TRACK_DEG, 180.0)
-    levels = _clusters([c.level for c in cands], LANE_LEVEL_FL)
+    levels = _clusters([c.level for c in cands], LANE_LEVEL_FL - 1e-6)
     groups: dict[tuple, list[_Candidate]] = {}
     for c, t, lv in zip(cands, tracks, levels):
         groups.setdefault((t, _canonical_side(c), lv), []).append(c)
@@ -443,8 +444,9 @@ def apply_blocked_areas(
     original = list(flights)
     out = list(flights)
     rerouted: dict[str, list[str]] = {a.id: [] for a in areas}
+    airspace_local = local_polygon(airspace.polygon, center)
     for group in _form_groups(areas, center):
-        _reroute_group(group, out, wind, center, warnings, rerouted, ring_nm)
+        _reroute_group(group, out, wind, center, warnings, rerouted)
     # A detour can run into another area: put such flights back on their planned route.
     for k, f in enumerate(out):
         if f is original[k]:
@@ -457,10 +459,11 @@ def apply_blocked_areas(
                     ids.remove(f.callsign)
             warnings.append(f"{f.callsign}: could not be rerouted around blocked area {hit.id}; it keeps its "
                             "planned route")
+    ring_nm.update(_ring_sizes(out, areas, rerouted, airspace_local, center))
     return out, rerouted
 
 
-def _reroute_group(group: _Group, out: list[Flight], wind, center, warnings, rerouted, ring_nm) -> None:
+def _reroute_group(group: _Group, out: list[Flight], wind, center, warnings, rerouted) -> None:
     margin = group.margin_nm
     t0, t1 = min(a.t_start for a in group.areas), max(a.t_end for a in group.areas)
     cands: list[_Candidate] = []
@@ -497,7 +500,6 @@ def _reroute_group(group: _Group, out: list[Flight], wind, center, warnings, rer
         _describe(c, group, center, choose_side=True)
     _assign_lanes(cands)
     _add_neighbours(cands, handled, group, out, wind, center, t0, t1, warnings)
-    max_extra = 0.0
     for c in cands:
         f = out[c.index]
         try:
@@ -515,19 +517,60 @@ def _reroute_group(group: _Group, out: list[Flight], wind, center, warnings, rer
                             "enters the area")
             continue
         out[c.index] = moved
-        max_extra = max(max_extra, c.extra_nm)
-        # labelled by every area of the group it was planned through or that its detour passes
+        # labelled by every area of the group it was planned through, or whose band holds its level and
+        # whose surroundings its detour passes
         detour = LineString([geo.to_local(center, p.lat, p.lon) for p in new[c.start:]])
         reach = margin + c.extra_nm + RING_BEYOND_LANE_NM
         for a in group.areas:
-            if a.id in c.met or (len(group.areas) > 1
+            if a.id in c.met or (len(group.areas) > 1 and a.fl_min <= c.level <= a.fl_max
                                  and detour.distance(local_polygon(a.polygon, center)) <= reach):
                 rerouted[a.id].append(f.callsign)
-    for a in group.areas:
-        a_local = local_polygon(a.polygon, center)
-        bridge = max((a_local.distance(local_polygon(b.polygon, center)) for b in group.areas if b is not a),
-                     default=0.0)
-        ring_nm[a.id] = max(RING_NM, margin + max_extra + RING_BEYOND_LANE_NM + bridge)
+
+
+OFF_ROUTE_NM = 3.0  # a rerouted flight further than this from its planned route is on its detour
+DETOUR_STEP_NM = 0.5
+
+
+def off_route_points(f: Flight, center) -> np.ndarray:
+    """Local (x, y) points every DETOUR_STEP_NM along the rerouted route that lie more than OFF_ROUTE_NM off
+    its planned route (the planned route's points are joined by straight local legs, as the route's are)."""
+    planned = LineString([geo.to_local(center, p.lat, p.lon) for p in f.planned_route])
+    line = LineString([geo.to_local(center, p.lat, p.lon) for p in f.route])
+    n = max(2, int(line.length / DETOUR_STEP_NM) + 1)
+    pts = shapely.line_interpolate_point(line, np.linspace(0.0, line.length, n))
+    far = shapely.distance(pts, planned) > OFF_ROUTE_NM
+    return shapely.get_coordinates(pts[far])
+
+
+def _ring_sizes(flights: list[Flight], areas: list[BlockedArea], rerouted: dict[str, list[str]],
+                airspace_local, center) -> dict[str, float]:
+    """Per area, the distance its label must reach: RING_BEYOND_LANE_NM beyond the farthest off-route point
+    (inside the airspace) of the flights it lists, each point counted for the nearest of the flight's areas;
+    at least RING_NM."""
+    local = {a.id: local_polygon(a.polygon, center) for a in areas}
+    owners: dict[str, list[str]] = {}
+    for area_id, callsigns in rerouted.items():
+        for cs in callsigns:
+            owners.setdefault(cs, []).append(area_id)
+    far = {a.id: 0.0 for a in areas}
+    for f in flights:
+        if f.callsign not in owners:
+            continue
+        xy = off_route_points(f, center)
+        if not len(xy):
+            continue
+        pts = shapely.points(xy)
+        pts = pts[shapely.contains(airspace_local, pts)]
+        if not len(pts):
+            continue
+        ids = owners[f.callsign]
+        dist = np.column_stack([shapely.distance(pts, local[i]) for i in ids])
+        nearest = dist.argmin(axis=1)
+        for k, area_id in enumerate(ids):
+            mine = dist[nearest == k, k]
+            if len(mine):
+                far[area_id] = max(far[area_id], float(mine.max()))
+    return {area_id: max(RING_NM, d + RING_BEYOND_LANE_NM) for area_id, d in far.items()}
 
 
 def _split(f: Flight, idx: int, t_start: float, met: list[str], wind, warnings, group) -> _Candidate | None:
@@ -547,11 +590,12 @@ def _add_neighbours(cands: list[_Candidate], handled: set[int], group: _Group, o
                     t0: float, t1: float, warnings) -> None:
     """Move flights out of the way of the detours: a flight not rerouted that passes the group on the side
     and at the level of a lane group, within LANE_SEP_NM of its outermost lane, while the areas are active,
-    joins that lane group (outward, keeping its distance), until no more flights join."""
+    joins that lane group (outward, keeping its distance), until no more flights join. Only flights inside
+    the nearest area's level band and less than 1000 ft from a flight of that lane group are moved."""
     taken = {c.index for c in cands}
     skip = set(handled)
-    fl_min = min(a.fl_min for a in group.areas) - LANE_LEVEL_FL
-    fl_max = max(a.fl_max for a in group.areas) + LANE_LEVEL_FL
+    fl_min = min(a.fl_min for a in group.areas)
+    fl_max = max(a.fl_max for a in group.areas)
     for _ in range(_MAX_PASSES * 2):
         reach = group.margin_nm + max(c.extra_nm for c in cands) + NEIGHBOUR_NM
         region = latlon_polygon(group.local.buffer(reach, quad_segs=12), center)
@@ -571,43 +615,63 @@ def _add_neighbours(cands: list[_Candidate], handled: set[int], group: _Group, o
         joining = []
         for members in _lane_groups(cands + near).values():
             lanes = [c for c in members if c.index in taken]
-            if lanes:
-                outer = group.margin_nm + max(c.extra_nm for c in lanes)
-                joining += [c for c in members if c.index not in taken and c.clear_nm < outer + NEIGHBOUR_NM]
+            if not lanes:
+                continue
+            outer = group.margin_nm + max(c.extra_nm for c in lanes)
+            for c in members:
+                if c.index in taken or c.clear_nm >= outer + NEIGHBOUR_NM:
+                    continue
+                area = _nearest_area(c, group, center)
+                if not area.fl_min <= c.level <= area.fl_max:
+                    continue  # outside the band: the detours cannot reach it
+                if min(abs(c.level - lane.level) for lane in lanes) >= LANE_LEVEL_FL:
+                    continue  # vertically separated from every lane
+                c.met = [area.id]
+                joining.append(c)
         if not joining:
             return
         for c in joining:
-            c.met = [_nearest_area(c, group, center)]
             cands.append(c)
             taken.add(c.index)
             skip.add(c.index)
         _assign_lanes(cands)
 
 
-def _nearest_area(c: _Candidate, group: _Group, center) -> str:
+def _nearest_area(c: _Candidate, group: _Group, center) -> BlockedArea:
     line = LineString([geo.to_local(center, p.lat, p.lon) for p in c.route[c.start:]])
-    return min(group.areas, key=lambda a: line.distance(local_polygon(a.polygon, center))).id
+    return min(group.areas, key=lambda a: line.distance(local_polygon(a.polygon, center)))
 
 
 # --- labels --------------------------------------------------------------------------------------------
 
+def rejoin_time(f: Flight, wind: Wind | None) -> float:
+    """Planned time a rerouted flight is back on its planned route: at its last route point that is not one
+    of the planned route's points (the point where its last detour rejoins)."""
+    planned = {(p.lat, p.lon) for p in f.planned_route}
+    new = [k for k, p in enumerate(f.route) if (p.lat, p.lon) not in planned]
+    return leg_times(f, wind)[new[-1]] if new else f.t_entry
+
+
 def area_hotspot(area: BlockedArea, airspace: Airspace, settle_s: float, intensity: float,
                  callsigns: list[str], params: dict, ring_nm: float = RING_NM,
-                 others: list[BlockedArea] = ()) -> Hotspot:
+                 others: list[BlockedArea] = (), t_end: float | None = None) -> Hotspot:
     """The ring around the area (grown by `ring_nm`, minus the area and any `others`) clipped to the
-    airspace, over the area's levels; from a mid-run closure until the flow has settled, otherwise the whole
-    active window."""
+    airspace, over the area's levels, for the area's whole active window or until `t_end` when later (the
+    last rerouted flight back on its route). The transient after a mid-run closure is recorded as
+    `params["settle_until"]` (None for an area closed from the start)."""
     area_local = local_polygon(area.polygon, airspace.center)
     holes = shapely.union_all([area_local] + [local_polygon(b.polygon, airspace.center) for b in others])
     grown = area_local.buffer(ring_nm, quad_segs=12)
     ring = latlon_polygon(grown.difference(holes), airspace.center).intersection(airspace.polygon)
     if not isinstance(ring, Polygon):  # the areas split the clipped ring: label the areas with it
         ring = latlon_polygon(grown, airspace.center).intersection(airspace.polygon)
-    t1 = min(area.t_end, area.t_start + settle_s) if area.t_start > 0 else area.t_end
     return Hotspot(
         id=area.id, block_id=area.id, drivers=["blocked_area"], polygon=ring,
-        fl_min=area.fl_min, fl_max=area.fl_max, t_start=area.t_start, t_end=t1,
-        intensity=intensity, params={**params, "ring_nm": ring_nm, "no_drift_check": True},
+        fl_min=area.fl_min, fl_max=area.fl_max, t_start=area.t_start,
+        t_end=area.t_end if t_end is None else max(area.t_end, t_end),
+        intensity=intensity,
+        params={**params, "ring_nm": ring_nm, "no_drift_check": True,
+                "settle_until": min(area.t_end, area.t_start + settle_s) if area.t_start > 0 else None},
         callsigns=list(callsigns),
     )
 

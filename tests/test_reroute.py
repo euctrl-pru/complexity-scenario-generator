@@ -144,7 +144,8 @@ def test_hotspot_ring_window_and_callsigns():
                                                  "t_start_min": 20}]))
     (h,) = plan.hotspots
     assert h.id == "closed" and h.drivers == ["blocked_area"]
-    assert (h.t_start, h.t_end) == (1200, 1200 + 1200)
+    # the label holds while the area is closed (to the end of the 60 min run); the transient is a parameter
+    assert (h.t_start, h.t_end) == (1200, 3600) and h.params["settle_until"] == 1200 + 1200
     c = geo.to_latlon(CENTER, 0, 0)
     assert not h.polygon.contains(Point(c[1], c[0]))
     edge = geo.to_latlon(CENTER, 0, 30)
@@ -274,38 +275,32 @@ def planned_inside_area(f, a, wind=None):
     return planned_inside(f, a.polygon, a.fl_min, a.fl_max, a.t_start, a.t_end, wind)
 
 
-def arc_runs(f):
-    """Runs of consecutive route points more than 3 NM off the planned route: the detours' arcs around the
-    areas. The points where a detour leaves and rejoins the route lie on the route as planned, which is a
-    great circle and so up to about 2.5 NM off the straight local line between its points."""
-    planned = LineString(local_xy(f.planned_route))
-    runs, run = [], []
-    for p in f.route:
-        if planned.distance(Point(geo.to_local(CENTER, p.lat, p.lon))) > 3.0:
-            run.append(p)
-        elif run:
-            runs.append(run)
-            run = []
-    return runs + ([run] if run else [])
-
-
 def detour_arcs_inside_labels(plan):
-    """Every rerouted flight's detour arcs (points off its route and the legs between them) lie inside the
-    labels of the areas it is listed for."""
+    """Every sample (every 0.5 NM) of a rerouted route that lies more than 3 NM off its planned route and
+    inside the airspace lies inside the labels of the areas the flight is listed for. Returns the number of
+    rerouted flights checked; every rerouted flight must be listed by some area."""
+    from csgen.reroute import off_route_points
+
     labels = {h.id: h.polygon.buffer(1e-6) for h in plan.hotspots if "blocked_area" in h.drivers}
     owner = {}
     for h in plan.hotspots:
         if "blocked_area" in h.drivers:
             for cs in h.callsigns:
                 owner.setdefault(cs, []).append(h.id)
+    airspace = plan.airspace.polygon
     checked = 0
     for f in plan.flights:
-        if f.planned_route is None or f.callsign not in owner:
+        if f.planned_route is None or f.planned_route == f.route:
             continue
+        if f.callsign not in owner and not off_route_points(f, CENTER).size:
+            continue  # a non-conformance planned_route only: not rerouted
+        assert f.callsign in owner, f.callsign
         label = shapely.union_all([labels[i] for i in owner[f.callsign]])
-        for run in arc_runs(f):
-            geom = LineString([(p.lon, p.lat) for p in run]) if len(run) > 1 else Point(run[0].lon, run[0].lat)
-            assert label.contains(geom), (f.callsign, owner[f.callsign])
+        xy = off_route_points(f, CENTER)
+        lat, lon = geo.to_latlon(CENTER, xy[:, 0], xy[:, 1]) if len(xy) else (np.array([]), np.array([]))
+        inside = shapely.contains_xy(airspace, lon, lat)
+        missed = inside & ~shapely.contains_xy(label, lon, lat)
+        assert not missed.any(), (f.callsign, owner[f.callsign], int(missed.sum()))
         checked += 1
     return checked
 
@@ -382,8 +377,9 @@ def test_opposite_flows_on_the_same_side_get_separate_lanes():
     arcs = {}
     for f in plan.flights:
         if f.planned_route is not None and f.t_entry > 0:
-            (run,) = arc_runs(f)
-            arcs.setdefault(f.block_id, LineString(local_xy(run)))
+            planned = LineString(local_xy(f.planned_route))
+            arc = [xy for xy in local_xy(f.route) if planned.distance(Point(xy)) > 3]
+            arcs.setdefault(f.block_id, LineString(arc))
     assert set(arcs) == {"east", "west"}
     assert min(min(y for _, y in r.coords) for r in arcs.values()) > 15  # both pass north
     assert arcs["east"].distance(arcs["west"]) >= 9.5  # in separate lanes around the area
@@ -434,3 +430,27 @@ def test_split_at_rejects_a_time_past_the_route():
     f = flight(east_route())
     with pytest.raises(RerouteError):
         _split_at(f, timing.t_end(f) + 10, None)
+
+
+def test_vertically_separated_traffic_is_not_moved_or_labelled():
+    a = {**stream("a", 0), "fl": 330}
+    b = {**stream("b", 22), "fl": 350}  # 2000 ft above the lane, outside the area's band
+    plan = compose(cfg_with([a, b], [{"id": "z", "center": [0, 0], "radius_nm": 15, "fl_min": 300,
+                                      "fl_max": 340}]))
+    (z,) = plan.hotspots
+    assert all(f.planned_route is None for f in plan.flights if f.block_id == "b")
+    assert not any(cs.startswith("B") for cs in z.callsigns) and z.callsigns
+    assert plan.warnings == []
+
+
+def test_ring_reaches_past_every_off_route_point():
+    plan = compose(cfg_with([stream(f"s{y}", y) for y in (-15, 0, 15)], [{"id": "a", "center": [0, 0],
+                                                                         "radius_nm": 37}]))
+    (h,) = plan.hotspots
+    area = local_polygon(plan.blocked_areas[0].polygon, CENTER)
+    from csgen.reroute import off_route_points
+
+    far = max(float(shapely.distance(shapely.points(off_route_points(f, CENTER)), area).max())
+              for f in plan.flights if f.planned_route is not None)
+    assert h.params["ring_nm"] == pytest.approx(max(20, far + 5), abs=1.0)  # far counts only inside the airspace
+    assert detour_arcs_inside_labels(plan) > 0

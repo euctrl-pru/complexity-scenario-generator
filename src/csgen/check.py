@@ -159,7 +159,8 @@ PLANNED_SEP_FL = 10  # 1000 ft
 
 def planned_conflicts(plan: Plan) -> list[str]:
     """Pairs the planning estimate puts closer than 5 NM and 1000 ft at a point inside the airspace but inside
-    no hotspot (polygon, level band and window), sampled every 30 s: one warning per pair of blocks."""
+    no hotspot (polygon, level band and window), sampled every 30 s: one warning per pair of blocks. The
+    airspace-wide wind hotspot does not count as labelling an encounter."""
     lat0, lon0 = plan.airspace.center
     kx = NM_PER_DEG_LAT * math.cos(math.radians(lat0))
     grid = np.arange(0.0, plan.duration_s + 1e-9, PLANNED_SAMPLE_S)
@@ -197,6 +198,8 @@ def planned_conflicts(plan: Plan) -> list[str]:
     lon, lat = lon0 + hx / kx, lat0 + hy / NM_PER_DEG_LAT
     keep = shapely.contains_xy(plan.airspace.polygon, lon, lat)
     for h in plan.hotspots:
+        if h.drivers == ["wind"]:
+            continue  # wind is labelled everywhere: it does not account for any particular encounter
         sel = keep & (ht >= h.t_start) & (ht <= h.t_end) & (hfl >= h.fl_min) & (hfl <= h.fl_max)
         if sel.any():
             keep[sel] &= ~shapely.contains_xy(h.polygon, lon[sel], lat[sel])

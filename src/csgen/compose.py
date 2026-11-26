@@ -14,7 +14,9 @@ from shapely.geometry import Point, Polygon
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
 from csgen.check import planned_conflicts
-from csgen.reroute import RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots
+from csgen.reroute import (
+    RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots, rejoin_time,
+)
 
 EXTEND_NM = 20  # routes start and end this far outside the boundary
 DEL_MARGIN_S = 300
@@ -164,8 +166,11 @@ def _apply_areas(cfg: ScenarioConfig, airspace: Airspace, areas: list[BlockedAre
             "settle_min": a.settle_min, "n_rerouted": len(rerouted[a.id]),
         }
         others = [b for b in areas if b is not area]
+        mine = set(rerouted[a.id])
+        back = max(rejoin_time(f, wind) for f in flights if f.callsign in mine)
         hotspots.append(area_hotspot(area, airspace, a.settle_min * 60.0, effective_intensity(cfg, a),
-                                     rerouted[a.id], params, ring_nm.get(a.id, RING_NM), others))
+                                     rerouted[a.id], params, ring_nm.get(a.id, RING_NM), others,
+                                     t_end=min(cfg.duration_min * 60.0, back)))
     return flights, hotspots
 
 
