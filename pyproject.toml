@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "csgen"
+version = "0.1.0"
+description = "Generator of synthetic air traffic scenarios with labelled complexity, flown by minisky"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "minisky==0.0.2",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "shapely>=2",
+    "scipy",
+    "openap>=2.4",
+    "pydantic>=2",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+app = ["streamlit", "pydeck"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[project.scripts]
+csgen = "csgen.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/csgen"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/csgen/presets" = "csgen/presets"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
