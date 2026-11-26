@@ -119,3 +119,21 @@ def test_time_format_hours_and_fractions():
     f = one_flight(t_entry=3725.256)
     scn = to_scn(make_plan([f], duration_s=8000))
     assert "01:02:05.26>CRE STR001" in scn
+
+
+@pytest.mark.parametrize("field", ["fl", "speed"])
+def test_first_point_without_level_or_speed_rejected(field):
+    f = one_flight()
+    if field == "fl":
+        f.route[0].fl = None
+    else:
+        f.route[0].mach = None
+    with pytest.raises(ValueError, match="STR001"):
+        to_commands(make_plan([f]))
+
+
+def test_single_point_route_rejected():
+    f = one_flight()
+    f.route = f.route[:1]
+    with pytest.raises(ValueError, match="STR001"):
+        to_commands(make_plan([f]))

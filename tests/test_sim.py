@@ -162,3 +162,17 @@ def test_invalid_scenario_line_raises_simerror():
     with pytest.raises(SimError) as e:
         run_scn("00:00:00.00 CRE A1 A320 50 4 90 FL350 M0.78\n", duration_s=10, start_time=T0)
     assert e.value.command == "00:00:00.00 CRE A1 A320 50 4 90 FL350 M0.78"
+
+
+def test_progress_callback_output_is_visible(capfd):
+    import sys
+
+    def show(frac):
+        print(f"progress {frac:.2f}")
+        print(f"err {frac:.2f}", file=sys.stderr)
+
+    simulate(make_plan([eastbound()], duration_s=120), progress=show)
+    out, err = capfd.readouterr()
+    assert out.splitlines() == ["progress 0.00", "progress 0.50", "progress 1.00"]
+    assert err.splitlines() == ["err 0.00", "err 0.50", "err 1.00"]
+    assert "MINISKY" not in out + err

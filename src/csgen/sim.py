@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
@@ -77,6 +78,8 @@ def run_scn(
     errors: list[tuple[str, str]] = []
 
     # minisky prints every console message (and tracebacks) itself; keep the adapter quiet.
+    # The caller's streams, restored around `progress` so a progress bar stays visible.
+    out, err = sys.stdout, sys.stderr
     sink = io.StringIO()
     with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink), MiniSky() as rt:
         sim, stack, traffic = rt.simulation, rt.commands, rt.traffic
@@ -97,7 +100,8 @@ def run_scn(
                 if i % every == 0:
                     _sample(sim.simt, traffic, traj, conflicts)
                 if progress is not None and i % progress_every == 0 and i < n_steps:
-                    progress(min(sim.simt / duration_s, 1.0) if duration_s else 1.0)
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        progress(min(sim.simt / duration_s, 1.0) if duration_s else 1.0)
                 if i == n_steps:
                     break
                 sim.step()

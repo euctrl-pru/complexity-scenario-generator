@@ -38,7 +38,11 @@ def _addwpt(callsign: str, p: RoutePoint) -> str:
 
 
 def _flight_commands(f: Flight) -> list[str]:
+    if len(f.route) < 2:
+        raise ValueError(f"{f.callsign}: route needs at least 2 points, got {len(f.route)}")
     p0 = f.route[0]
+    if p0.fl is None or _speed(p0) is None:
+        raise ValueError(f"{f.callsign}: route[0] needs a level (fl) and a speed (mach or cas_kt)")
     hdg = round(bearing_deg(p0.lat, p0.lon, f.route[1].lat, f.route[1].lon)) % 360
     cmds = [f"CRE {f.callsign} {f.typecode} {_pos(p0)} {hdg} {_fl(p0.fl)} {_speed(p0)}"]
     cmds += [_addwpt(f.callsign, p) for p in f.route[1:]]
