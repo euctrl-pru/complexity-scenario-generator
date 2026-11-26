@@ -143,3 +143,22 @@ def _offset_after(plan, traj, callsign, offset_ft, t_from_s, t_to_s):
     sel = (traj["callsign"] == callsign) & (t >= t_from_s) & (t <= t_to_s)
     traj.loc[sel, "altitude"] += offset_ft
     return traj
+
+
+def test_planned_pass_time_is_the_closest_approach_on_a_multi_leg_straight_route():
+    """The centre projects just past the junction of two legs, 40 NM off the route: the pass is at the
+    projection, not at the junction that also lies within the first-pass tolerance."""
+    from csgen import geo
+    from csgen.check import _planned_pass_time
+    from csgen.model import Flight, RoutePoint
+    from csgen.timing import groundspeed_kt
+
+    center = (50.0, 5.0)
+
+    def pt(x, y, **kw):
+        return RoutePoint(*geo.to_latlon(center, x, y), **kw)
+
+    f = Flight("TST001", "A320", 100.0, [pt(0, 0, fl=350, mach=0.78), pt(50, 0), pt(150, 0)], "b")
+    lat0, lon0 = geo.to_latlon(center, 52, 40)
+    gs = groundspeed_kt(350, 0.78, None)
+    assert _planned_pass_time(f, lat0, lon0, None) == pytest.approx(100.0 + 52 / gs * 3600, abs=6)

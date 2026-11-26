@@ -9,7 +9,7 @@ import pandas as pd
 import shapely
 
 from csgen.model import Flight, Hotspot, Plan
-from csgen.timing import leg_times
+from csgen.timing import leg_times, position_at
 
 DRIFT_LIMIT_S = 120.0
 PASS_TOL_NM = 2.0  # a later pass of the hotspot centre this close to the closest approach counts as a pass
@@ -26,26 +26,17 @@ def _seconds(plan: Plan, traj: pd.DataFrame) -> np.ndarray:
     return (traj["timestamp"] - start).dt.total_seconds().to_numpy()
 
 
-def _planned_pass_time(flight: Flight, lat0: float, lon0: float, wind) -> float:
-    """Time the planning estimate first passes closest to (lat0, lon0), projecting onto each route leg.
+PLAN_SAMPLE_S = 5.0
 
-    A route can pass the point several times (a hold): the first leg that comes within PASS_TOL_NM of the
-    route's closest approach is used.
-    """
+
+def _planned_pass_time(flight: Flight, lat0: float, lon0: float, wind) -> float:
+    """Time the planning estimate first passes closest to (lat0, lon0): the planned position sampled every
+    PLAN_SAMPLE_S, with the same first-pass rule as the simulated trajectory (`_first_pass_time`)."""
     times = leg_times(flight, wind)
+    ts = np.append(np.arange(times[0], times[-1], PLAN_SAMPLE_S), times[-1])
+    pos = np.array([position_at(flight, t, wind)[:2] for t in ts])
     kx = math.cos(math.radians(lat0))
-    xy = [((p.lon - lon0) * kx, p.lat - lat0) for p in flight.route]
-    if len(xy) == 1:
-        return times[0]
-    closest = []  # (distance, time) of each leg's closest point
-    for i in range(len(xy) - 1):
-        (x0, y0), (x1, y1) = xy[i], xy[i + 1]
-        dx, dy = x1 - x0, y1 - y0
-        L2 = dx * dx + dy * dy
-        u = 0.0 if L2 == 0 else min(max(-(x0 * dx + y0 * dy) / L2, 0.0), 1.0)
-        closest.append((math.hypot(x0 + u * dx, y0 + u * dy), times[i] + u * (times[i + 1] - times[i])))
-    best = min(d for d, _ in closest)
-    return next(t for d, t in closest if d <= best + PASS_TOL_NM / 60.0)
+    return _first_pass_time(ts, np.hypot((pos[:, 1] - lon0) * kx, pos[:, 0] - lat0))
 
 
 def _visited(h: Hotspot, traj: pd.DataFrame, t: np.ndarray) -> bool:
