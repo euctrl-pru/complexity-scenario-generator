@@ -1,6 +1,8 @@
 import copy
 
+import numpy as np
 import pandas as pd
+import pytest
 from shapely import affinity
 
 from csgen.check import check_run
@@ -86,3 +88,58 @@ def test_level_deviation_just_after_creation_not_warned(crossing_run):
     for f in plan.flights:  # every flight off level for its first 110 s
         traj = _with_altitude_offset(traj, [f.callsign], 700, f.t_entry, f.t_entry + 110)
     assert _level_warnings(check_run(plan, traj)) == []
+
+
+def _planned_trajectory(plan, step=5.0):
+    """Trajectories that fly the plan exactly (positions and levels from the planning estimate)."""
+    from csgen.timing import position_at, t_end
+
+    rows = []
+    start = pd.Timestamp(plan.options.start_time)
+    for f in plan.flights:
+        for t in np.arange(f.t_entry, min(t_end(f), plan.duration_s), step):
+            lat, lon, fl = position_at(f, float(t))
+            rows.append((start + pd.Timedelta(float(t), "s"), f.callsign, lat, lon, fl * 100.0))
+    return pd.DataFrame(rows, columns=["timestamp", "callsign", "latitude", "longitude", "altitude"])
+
+
+@pytest.fixture(scope="module")
+def climber():
+    from csgen.compose import compose
+    from csgen.config import load_config
+
+    block = {"type": "vertical", "id": "vert", "at": [0, 0], "cruise_track": 90, "cruise_rate_per_h": 0,
+             "mover_track": 0, "from_fl": 290, "to_fl": 390, "mover_rate_per_h": 3}
+    plan = compose(load_config({"name": "t", "duration_min": 40, "airspace": {}, "options": {},
+                                "blocks": [block]}))
+    (f,) = [f for f in plan.flights if f.t_entry > 0]
+    from csgen.timing import leg_times
+
+    t_level = next(t for p, t in zip(f.route, leg_times(f)) if p.fl == 390)  # planned level-off at FL390
+    return plan, f, t_level, _planned_trajectory(plan)
+
+
+def test_flying_the_plan_holds_every_level(climber):
+    plan, _, _, traj = climber
+    assert _level_warnings(check_run(plan, traj)) == []
+
+
+def test_level_deviation_just_after_a_planned_level_off_not_warned(climber):
+    plan, f, t_level, traj = climber
+    off = _offset_after(plan, traj, f.callsign, -700, t_level, t_level + 110)
+    assert _level_warnings(check_run(plan, off)) == []
+
+
+def test_level_deviation_persisting_past_the_settle_time_warned(climber):
+    plan, f, t_level, traj = climber
+    off = _offset_after(plan, traj, f.callsign, -700, t_level, t_level + 400)
+    (w,) = _level_warnings(check_run(plan, off))
+    assert f.callsign in w and "FL390" in w and "FL383" in w
+
+
+def _offset_after(plan, traj, callsign, offset_ft, t_from_s, t_to_s):
+    traj = traj.copy()
+    t = (traj["timestamp"] - pd.Timestamp(plan.options.start_time)).dt.total_seconds()
+    sel = (traj["callsign"] == callsign) & (t >= t_from_s) & (t <= t_to_s)
+    traj.loc[sel, "altitude"] += offset_ft
+    return traj
