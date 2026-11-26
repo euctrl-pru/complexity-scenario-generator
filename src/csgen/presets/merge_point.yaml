@@ -5,4 +5,4 @@ evidence: n_horizontal
 airspace: {}
 options: {}
 blocks:
-  - {type: merge, id: merge, at: [0, 0], in_tracks: [60, 90, 120], out_track: 90, fl: 350, radius_nm: 40, main: true}
+  - {type: merge, id: merge, at: [0, 0], in_tracks: [60, 90, 120], out_track: 90, fl: 350, main: true}

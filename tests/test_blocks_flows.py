@@ -81,20 +81,47 @@ def test_counts_follow_intensity(block, low, high):
 
 # --- (b) the meeting condition holds ---------------------------------------------------------------
 
-def test_merge_inbound_aircraft_meet_at_fix_and_leave_on_out_track():
-    plan = plan_for(merge(rate_per_h=6))
+def test_merge_stream_k_meets_the_fix_at_its_own_staggered_times():
+    plan = plan_for(merge(rate_per_h=6, jitter_s=0))
     flights = by_callsign(plan)
     assert len(flights) == 36
-    t_ref = np.arange(12) * 600.0
     for k in range(3):
         stream = flights[12 * k: 12 * (k + 1)]
+        t_ref = np.arange(12) * 600.0 + k * 600.0 / 3  # headway 600 s, stream k staggered by k*h/n
         for f, t in zip(stream, t_ref):
             assert dist_to_at(f, float(t)) < 1.0
             assert abs(last_track(f) - 90) < 3
-    # inbound tracks differ
     first_legs = {round(geo.bearing_deg(f.route[0].lat, f.route[0].lon, f.route[1].lat, f.route[1].lon) / 5) * 5
                   for f in flights if f.t_entry > 0}
     assert len(first_legs) == 3
+
+
+@pytest.mark.parametrize("rate", [6, 20])
+def test_merged_aircraft_are_interleaved_on_the_exit_leg(rate):
+    plan = plan_for(merge(rate_per_h=rate, jitter_s=0), duration_min=60)
+    lat0, lon0 = at_latlon()
+    for t in np.arange(0, 3600, 30.0):
+        past = []
+        for f in plan.flights:
+            p = timing.position_at(f, t)
+            if p is None:
+                continue
+            x, _ = geo.to_local(CENTER, p[0], p[1])
+            if x > AT[0] + 1:  # on the exit leg (out_track 90)
+                past.append(p)
+        for i in range(len(past)):
+            for j in range(i + 1, len(past)):
+                assert geo.distance_nm(past[i][0], past[i][1], past[j][0], past[j][1]) > 1.0
+
+
+def test_merge_jitter_moves_times_but_stays_in_the_window():
+    plan = plan_for(merge(rate_per_h=6, jitter_s=20, t_start_min=10, t_end_min=70))
+    still = plan_for(merge(rate_per_h=6, jitter_s=0, t_start_min=10, t_end_min=70))
+    assert len(plan.flights) == len(still.flights) == 18
+    assert [f.t_entry for f in by_callsign(plan)] != [f.t_entry for f in by_callsign(still)]
+    for f in plan.flights:
+        t = pass_time(f)
+        assert 600 - 5 <= t <= 4200 + 5
 
 
 def test_opposite_streams_share_the_line_in_both_directions():
@@ -170,6 +197,33 @@ def test_vertical_mover_warm_started_mid_climb():
 
 # --- (c) hotspot driver, level band and polygon --------------------------------------------------
 
+@pytest.mark.parametrize("theta, radius", [(90, 15.0), (180, 15.0), (30, 38.64), (20, 57.59), (5, 60.0), (0, 60.0)])
+def test_interaction_radius(theta, radius):
+    from csgen.blocks.common import interaction_radius_nm
+    assert interaction_radius_nm(theta) == pytest.approx(radius, abs=0.01)
+
+
+@pytest.mark.parametrize("angle, radius", [(90, 15.0), (-90, 15.0), (20, 57.59), (340, 57.59), (160, 15.0)])
+def test_crossing_default_radius_follows_the_angle(angle, radius):
+    (h,) = plan_for({**CROSSING, "angle": angle, "rate_per_h": 6}).hotspots
+    assert h.params["radius_nm"] == pytest.approx(radius, abs=0.01)
+    lat, lon = at_latlon()
+    inner_lat, inner_lon = geo.destination(lat, lon, 0, radius - 0.5)
+    outer_lat, outer_lon = geo.destination(lat, lon, 0, radius + 0.5)
+    assert h.polygon.contains(Point(inner_lon, inner_lat)) and not h.polygon.contains(Point(outer_lon, outer_lat))
+
+
+def test_explicit_radius_is_kept_and_recorded():
+    (h,) = plan_for({**CROSSING, "angle": 20, "rate_per_h": 6, "radius_nm": 25}).hotspots
+    assert h.params["radius_nm"] == 25
+
+
+@pytest.mark.parametrize("in_tracks, radius", [([60, 90, 120], 38.64), ([350, 30], 29.24), ([0, 180], 15.0)])
+def test_merge_default_radius_follows_the_closest_inbound_tracks(in_tracks, radius):
+    (h,) = plan_for(merge(in_tracks=in_tracks, rate_per_h=6)).hotspots
+    assert h.params["radius_nm"] == pytest.approx(radius, abs=0.01)
+
+
 def test_merge_hotspot_is_a_disc_at_the_fix():
     plan = plan_for(merge(rate_per_h=6, fl=360, radius_nm=25))
     (h,) = plan.hotspots
@@ -236,6 +290,7 @@ CROSSING = {"type": "crossing", "id": "crossing", "at": list(AT)}
     (merge(), "t_end_min", 0),
     (merge(), "radius_nm", -5),
     (merge(), "rate_per_h", -1),
+    (merge(), "jitter_s", -1),
     (opposite(), "t_start_min", -10),
     (opposite(), "half_width_nm", 0),
     (overtake(), "half_width_nm", -1),

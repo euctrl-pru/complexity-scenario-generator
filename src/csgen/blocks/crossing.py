@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_times
+from csgen.blocks.common import check_timing, hotspot_for_point, interaction_radius_nm, window_ref_times
 from csgen.blocks.stream import StreamConfig, make_stream
 from csgen.compose import BlockOutput, Ctx, register
 from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
@@ -24,7 +24,7 @@ class CrossingConfig(BlockBase):
     mach: float = 0.78
     typecode: str = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
-    radius_nm: float = 15
+    radius_nm: float | None = None  # None -> interaction_radius_nm(angle)
     t_start_min: float = 0
     t_end_min: float | None = None  # None -> scenario duration
 
@@ -50,12 +50,13 @@ def build_crossing(cfg: CrossingConfig, ctx: Ctx) -> BlockOutput:
     flights = make_stream(arm_a, ctx, t_ref) + make_stream(arm_b, ctx, t_ref)
     if not flights:
         return BlockOutput([], [])
+    radius = interaction_radius_nm(cfg.angle) if cfg.radius_nm is None else cfg.radius_nm
     params = {
         "at": list(cfg.at), "track": cfg.track, "angle": cfg.angle, "fl": cfg.fl, "fl_b": fl_b,
-        "rate_per_h": rate, "spacing": cfg.spacing,
+        "rate_per_h": rate, "spacing": cfg.spacing, "radius_nm": radius,
     }
     hotspot = hotspot_for_point(
-        cfg, ctx, ["crossing"], cfg.at, cfg.radius_nm, [cfg.fl, fl_b], t_ref,
+        cfg, ctx, ["crossing"], cfg.at, radius, [cfg.fl, fl_b], t_ref,
         [f.callsign for f in flights], params,
     )
     return BlockOutput(flights, [hotspot])

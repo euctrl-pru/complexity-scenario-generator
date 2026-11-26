@@ -5,4 +5,4 @@ evidence: n_interactions
 airspace: {}
 options: {}
 blocks:
-  - {type: crossing, id: crossing, at: [0, 0], track: 80, angle: 20, fl: 350, rate_min: 4, rate_max: 20, radius_nm: 60, main: true}
+  - {type: crossing, id: crossing, at: [0, 0], track: 80, angle: 20, fl: 350, rate_min: 4, rate_max: 20, main: true}

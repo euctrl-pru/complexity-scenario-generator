@@ -1,12 +1,16 @@
-"""Merge block: two to four inbound streams reach one fix at the same times and leave on one track."""
+"""Merge block: two to four inbound streams converge on one fix and leave interleaved on one track."""
 
 from __future__ import annotations
 
+import itertools
 from typing import Literal
 
+import numpy as np
 from pydantic import Field
 
-from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_times
+from csgen.blocks.common import (
+    active_window, check_timing, fold_angle, hotspot_for_point, interaction_radius_nm, window_ref_times,
+)
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
@@ -23,13 +27,14 @@ class MergeConfig(BlockBase):
     mach: float = 0.78
     typecode: str = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
-    radius_nm: float = 15
+    jitter_s: float = 20  # sigma of the normal jitter on each inbound aircraft's time at the fix; 0 disables
+    radius_nm: float | None = None  # None -> interaction_radius_nm(closest pair of inbound tracks)
     t_start_min: float = 0
     t_end_min: float | None = None  # None -> scenario duration
 
 
 def _validate(cfg: ScenarioConfig, block: MergeConfig) -> None:
-    check_timing(block, positive=("radius_nm",), rates=("rate_per_h",))
+    check_timing(block, positive=("radius_nm",), rates=("rate_per_h", "jitter_s"))
     check_point(cfg, block.id, "at", block.at)
     check_fl(cfg, block.id, "fl", block.fl)
 
@@ -42,22 +47,42 @@ def merge_route(cfg: MergeConfig, ctx: Ctx, in_track: float):
     return local_route(ctx.airspace, [(x, y, cfg.fl) for x, y in points], cfg.mach, None)
 
 
+def stream_ref_times(cfg: MergeConfig, ctx: Ctx, t_ref: np.ndarray, rate: float, k: int) -> np.ndarray:
+    """Times inbound stream k reaches the fix: the base times staggered by k/n of the headway, plus jitter,
+    wrapped into the active window, so the merged flow leaves interleaved rather than in formation."""
+    n = len(cfg.in_tracks)
+    t = t_ref + k * (3600.0 / rate) / n if rate > 0 else t_ref
+    if cfg.jitter_s > 0:
+        t = t + ctx.rng.normal(0.0, cfg.jitter_s, size=len(t))
+    t0, t1 = active_window(cfg, ctx)
+    return np.sort(t0 + (t - t0) % (t1 - t0)) if t1 > t0 else t
+
+
+def default_radius_nm(cfg: MergeConfig) -> float:
+    theta = min(fold_angle(a - b) for a, b in itertools.combinations(cfg.in_tracks, 2))
+    return interaction_radius_nm(theta)
+
+
 @register("merge", validate=_validate)
 def build_merge(cfg: MergeConfig, ctx: Ctx) -> BlockOutput:
     rate = cfg.rate_per_h
     if rate is None:
         rate = lerp(4, 20, effective_intensity(ctx.cfg, cfg))
-    t_ref = window_ref_times(cfg, ctx, rate)
-    flights = []
-    for track in cfg.in_tracks:
+    base = window_ref_times(cfg, ctx, rate)
+    flights, all_ref = [], []
+    for k, track in enumerate(cfg.in_tracks):
+        t_ref = stream_ref_times(cfg, ctx, base, rate, k)
+        all_ref.append(t_ref)
         flights += flights_on_route(merge_route(cfg, ctx, track), ctx, t_ref, block_id=cfg.id, typecode=cfg.typecode)
     if not flights:
         return BlockOutput([], [])
+    radius = default_radius_nm(cfg) if cfg.radius_nm is None else cfg.radius_nm
     params = {
         "at": list(cfg.at), "out_track": cfg.out_track, "in_tracks": list(cfg.in_tracks), "fl": cfg.fl,
-        "rate_per_h": rate, "spacing": cfg.spacing,
+        "rate_per_h": rate, "spacing": cfg.spacing, "jitter_s": cfg.jitter_s, "radius_nm": radius,
     }
     hotspot = hotspot_for_point(
-        cfg, ctx, ["merge"], cfg.at, cfg.radius_nm, [cfg.fl], t_ref, [f.callsign for f in flights], params,
+        cfg, ctx, ["merge"], cfg.at, radius, [cfg.fl], np.concatenate(all_ref),
+        [f.callsign for f in flights], params,
     )
     return BlockOutput(flights, [hotspot])

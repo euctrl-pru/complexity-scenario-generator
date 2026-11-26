@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from csgen import geo
@@ -13,10 +15,30 @@ from csgen.model import Hotspot, RoutePoint
 HOTSPOT_TIME_MARGIN_S = 120.0
 HOTSPOT_TIME_MARGIN_S_PER_NM = 8.0  # about the time to cross one NM at 450 kt
 HOTSPOT_FL_MARGIN = 10
+INTERACTION_HALF_RANGE_NM = 10.0  # half the 20 NM interaction distance of `metrics.interactions`
+RADIUS_MIN_NM, RADIUS_MAX_NM = 15.0, 60.0
+
+
+def fold_angle(deg: float) -> float:
+    """Angle between two tracks folded into [0, 180]."""
+    a = deg % 360.0
+    return min(a, 360.0 - a)
+
+
+def interaction_radius_nm(theta_deg: float) -> float:
+    """Default hotspot radius for traffic converging on a point along tracks `theta_deg` apart.
+
+    Two such aircraft are within 20 NM of each other once each is within 10 / sin(theta / 2) NM of the
+    point; clamped to 15..60 NM.
+    """
+    s = math.sin(math.radians(fold_angle(theta_deg)) / 2.0)
+    if s <= 0:
+        return RADIUS_MAX_NM
+    return min(max(INTERACTION_HALF_RANGE_NM / s, RADIUS_MIN_NM), RADIUS_MAX_NM)
 
 
 def check_timing(block: BlockBase, *, positive: tuple[str, ...] = (), rates: tuple[str, ...] = ()) -> None:
-    """Validate a timed block: active window, strictly positive sizes, non-negative rates (None allowed)."""
+    """Validate a timed block: active window, strictly positive sizes and non-negative rates (None allowed)."""
     if block.t_start_min < 0:
         raise ConfigError(f"{block.id}.t_start_min: must be >= 0, got {block.t_start_min:g}")
     if block.t_end_min is not None and block.t_end_min <= block.t_start_min:
@@ -25,7 +47,7 @@ def check_timing(block: BlockBase, *, positive: tuple[str, ...] = (), rates: tup
         )
     for name in positive:
         value = getattr(block, name)
-        if not value > 0:
+        if value is not None and not value > 0:
             raise ConfigError(f"{block.id}.{name}: must be > 0, got {value:g}")
     for name in rates:
         value = getattr(block, name)
