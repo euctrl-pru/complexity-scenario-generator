@@ -26,23 +26,34 @@ def _until(traj: pd.DataFrame, t: datetime) -> pd.Series:
     return traj["timestamp"] <= pd.Timestamp(t)
 
 
-def paths_frame(traj: pd.DataFrame, t_max: datetime, fl_range: tuple[int, int],
-                every_s: int = PATH_EVERY_S) -> pd.DataFrame:
-    """One row per callsign: `path` = [[lon, lat], ...] for samples up to t_max within the level range.
+TRACK_POINT_COLUMNS = ["callsign", "block_id", "timestamp", "longitude", "latitude", "altitude"]
 
-    Downsampled to at most one point per `every_s` window, so the map receives a light payload.
+
+def track_points(traj: pd.DataFrame, every_s: int = PATH_EVERY_S) -> pd.DataFrame:
+    """The light copy of the trajectories the map's paths are drawn from; compute once per run.
+
+    Keeps the first sample of each aircraft in every `every_s` window (UTC-epoch aligned) plus each
+    aircraft's last sample, so a full path ends where the aircraft was last seen. Sorted by callsign, time.
     """
-    sel = traj[_until(traj, t_max) & _in_band(traj, fl_range)]
+    if traj.empty:
+        return traj[TRACK_POINT_COLUMNS].copy()
+    window = (traj["timestamp"] - pd.Timestamp(0, tz="UTC")).dt.total_seconds() // every_s
+    keep = ~pd.DataFrame({"c": traj["callsign"], "w": window}).duplicated()
+    keep |= ~traj["callsign"].duplicated(keep="last")
+    return traj.loc[keep, TRACK_POINT_COLUMNS].sort_values(["callsign", "timestamp"], kind="stable").reset_index(drop=True)
+
+
+def paths_frame(points: pd.DataFrame, t_max: datetime, fl_range: tuple[int, int]) -> pd.DataFrame:
+    """One row per callsign: `path` = [[lon, lat], ...] for `track_points` up to t_max within the level range."""
+    sel = points[_until(points, t_max) & _in_band(points, fl_range)]
     if sel.empty:
         return pd.DataFrame({"callsign": [], "block_id": [], "path": []})
-    window = (sel["timestamp"] - pd.Timestamp(0, tz="UTC")).dt.total_seconds() // every_s
-    sel = sel.assign(_w=window).drop_duplicates(["callsign", "_w"]).sort_values(["callsign", "timestamp"])
-    sel = sel.assign(_pt=[[lon, lat] for lon, lat in zip(sel["longitude"], sel["latitude"])])
-    grouped = sel.groupby("callsign", sort=True)
+    pts = pd.Series([[lon, lat] for lon, lat in zip(sel["longitude"], sel["latitude"])], index=sel.index)
+    grouped = pts.groupby(sel["callsign"], sort=True)
     return pd.DataFrame({
         "callsign": list(grouped.groups),
-        "block_id": grouped["block_id"].first().to_list(),
-        "path": grouped["_pt"].agg(list).to_list(),
+        "block_id": sel.groupby("callsign", sort=True)["block_id"].first().to_list(),
+        "path": grouped.agg(list).to_list(),
     })
 
 

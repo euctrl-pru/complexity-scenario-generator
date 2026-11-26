@@ -1,9 +1,12 @@
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
+from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
-from csgen import app_view
+from csgen import app_view, bundle
 from csgen import run as run_module
 from csgen.config import load_preset
 
@@ -80,7 +83,7 @@ def test_edited_yaml_is_used_and_controls_still_override():
     at.text_area(key="yaml").set_value(app_view.config_yaml(cfg))
     at.button(key="generate").click().run()
     assert not at.exception and not at.error
-    run = at.session_state["run"]
+    run = at.session_state["generated"].run
     assert (run.config.name, run.config.seed, run.config.duration_min) == ("mine", 7, 15)
     assert {b.id for b in run.config.blocks} == {"south", "north"}
 
@@ -93,3 +96,52 @@ def test_changing_preset_resets_editor_and_controls():
     assert not at.exception
     assert at.text_area(key="yaml").value == app_view.config_yaml(load_preset("dense_ordered"))
     assert at.number_input(key="seed").value == load_preset("dense_ordered").seed
+
+
+def _record(monkeypatch, method):
+    """Record the keyword/positional args of every DeltaGenerator.<method> call, then call through."""
+    calls = []
+    original = getattr(DeltaGenerator, method)
+
+    def spy(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DeltaGenerator, method, spy)
+    return calls
+
+
+def test_download_is_named_after_config_and_zipped_only_on_demand(monkeypatch):
+    built = []
+    real_zip = bundle.zip_bundle
+    monkeypatch.setattr(bundle, "zip_bundle", lambda run, *a, **k: built.append(run) or real_zip(run, *a, **k))
+    downloads = _record(monkeypatch, "download_button")
+    at = _app()
+    at.number_input(key="seed").set_value(3)
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error
+    (args, kwargs), = downloads
+    assert kwargs["file_name"] == "crossing_flows-seed3.zip"
+    assert callable(kwargs["data"]) and built == []  # nothing zipped until the user clicks
+    with zipfile.ZipFile(io.BytesIO(kwargs["data"]())) as z:
+        assert len(z.namelist()) == 7 and "labels.geojson" in z.namelist()
+    assert len(built) == 1
+
+
+def test_progress_bar_is_driven_by_the_simulation(monkeypatch):
+    updates = _record(monkeypatch, "progress")
+    at = _app(duration_min=11)  # a duration no other test uses, so the simulation really runs
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error
+    values = [args[0] for args, _ in updates]
+    assert any(0 < v < 1 for v in values) and max(values) == 1.0
+    assert values == sorted(values)
+
+
+def test_changing_preset_clears_the_shown_run():
+    at = _app()
+    at.button(key="generate").click().run()
+    assert len(at.metric) >= 4
+    at.selectbox(key="preset").set_value("calm_baseline").run()
+    assert not at.exception
+    assert "generated" not in at.session_state and len(at.metric) == 0

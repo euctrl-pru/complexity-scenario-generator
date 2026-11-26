@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from datetime import timedelta
+from typing import NamedTuple
 
 import pandas as pd
 import pydeck as pdk
@@ -24,10 +26,20 @@ PALETTE = [
 st.set_page_config(page_title="Complexity scenario generator", layout="wide")
 
 
-@st.cache_data(max_entries=4, show_spinner=False)
-def _generate(yaml_text: str, cap: tuple[int, float] | None, _progress=None) -> csrun.Run:
+class Generated(NamedTuple):
+    """A run plus the light map data the sliders redraw from. Shared between sessions: read-only."""
+
+    run: csrun.Run
+    points: pd.DataFrame  # app_view.track_points(run.trajectories)
+    summary: dict
+
+
+# cache_resource holds the object itself (no pickled copy); sessions keep a reference to the same object.
+@st.cache_resource(max_entries=2 if csrun.hosted_cap() else 4, ttl=timedelta(minutes=30), show_spinner=False)
+def _generate(yaml_text: str, cap: tuple[int, float] | None, _progress=None) -> Generated:
     """Cached on the resolved YAML and the cap; the progress callback is not part of the key."""
-    return csrun.generate(load_config(yaml_text), cap=csrun.Cap(*cap) if cap else None, progress=_progress)
+    run = csrun.generate(load_config(yaml_text), cap=csrun.Cap(*cap) if cap else None, progress=_progress)
+    return Generated(run, app_view.track_points(run.trajectories), app_view.summary(run))
 
 
 def _reset_controls(preset_name: str) -> None:
@@ -40,6 +52,7 @@ def _reset_controls(preset_name: str) -> None:
 
 
 def _on_preset_change() -> None:
+    st.session_state.pop("generated", None)  # an old map must not sit beside a new preset's controls
     _reset_controls(st.session_state["preset"])
 
 
@@ -72,8 +85,7 @@ left, right = st.columns([1, 1])
 clicked = left.button("Generate", key="generate", type="primary")
 
 if clicked:
-    st.session_state.pop("run", None)
-    st.session_state.pop("zip", None)
+    st.session_state.pop("generated", None)
     edited = st.session_state["yaml"] != app_view.config_yaml(preset)
     name, seed = preset.name, int(st.session_state["seed"])
     bar = st.progress(0.0, text="Simulating…")
@@ -101,23 +113,24 @@ if clicked:
     except Exception as exc:  # last resort: never show a traceback for editor input
         st.error(f"Generation failed ({type(exc).__name__}): {exc}")
     else:
-        st.session_state["run"] = result
-        st.session_state["zip"] = zip_bundle(result)
-        st.session_state["t_min"] = int(result.plan.duration_s // 120)
-        st.session_state["fl_range"] = (result.plan.airspace.fl_min, result.plan.airspace.fl_max)
+        st.session_state["generated"] = result
+        st.session_state["t_min"] = int(result.run.plan.duration_s // 120)
+        st.session_state["fl_range"] = (result.run.plan.airspace.fl_min, result.run.plan.airspace.fl_max)
     finally:
         bar.empty()
 
-run: csrun.Run | None = st.session_state.get("run")
-if run is None:
+generated: Generated | None = st.session_state.get("generated")
+if generated is None:
     if not clicked:
         st.info("Pick a preset and press Generate.")
     st.stop()
 
 # ---------------------------------------------------------------- results
+run = generated.run
 plan = run.plan
+# The zip is built only when the user clicks (a callable is run on demand by Streamlit), never kept here.
 right.download_button(
-    "Download .zip", data=st.session_state["zip"], file_name=f"{run.config.name}-seed{run.config.seed}.zip",
+    "Download .zip", data=functools.partial(zip_bundle, run), file_name=f"{run.config.name}-seed{run.config.seed}.zip",
     mime="application/zip", key="download", on_click="ignore",
 )
 
@@ -127,7 +140,7 @@ fl_range = c2.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, 
 t = plan.options.start_time + timedelta(minutes=t_min)
 
 colours = {b: PALETTE[i % len(PALETTE)] for i, b in enumerate(sorted({f.block_id for f in plan.flights}))}
-paths = app_view.paths_frame(run.trajectories, t, fl_range)
+paths = app_view.paths_frame(generated.points, t, fl_range)
 paths["color"] = paths["block_id"].map(colours)
 positions = app_view.positions_frame(run.trajectories, t, fl_range, sample_s=plan.options.sample_s)
 positions["color"] = positions["block_id"].map(colours)
@@ -155,7 +168,7 @@ st.pydeck_chart(
     key="map",
 )
 
-s = app_view.summary(run)
+s = generated.summary
 cols = st.columns(6)
 for col, (label, key) in zip(cols, [("Aircraft", "aircraft"), ("Peak simultaneous", "peak_simultaneous"),
                                     ("Interactions", "interactions"), ("Conflict pairs", "conflicts"),

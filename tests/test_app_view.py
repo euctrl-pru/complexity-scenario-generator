@@ -25,8 +25,9 @@ def empty_run():
 
 def test_paths_respect_time_and_level_filter(crossing_run):
     traj = crossing_run.trajectories
+    points = app_view.track_points(traj)
     t_max = _at(crossing_run, 10)
-    full = app_view.paths_frame(traj, t_max, _band(crossing_run))
+    full = app_view.paths_frame(points, t_max, _band(crossing_run))
     flown = traj[traj["timestamp"] <= pd.Timestamp(t_max)]
     assert set(full["callsign"]) == set(flown["callsign"])
     assert full["callsign"].is_unique
@@ -36,17 +37,32 @@ def test_paths_respect_time_and_level_filter(crossing_run):
         own = flown[flown["callsign"] == row["callsign"]]
         span_s = (own["timestamp"].max() - own["timestamp"].min()).total_seconds()
         # one point per 30 s window: neither the full 5 s table nor coarser than that
-        assert max(1, span_s // 30) <= len(row["path"]) <= (own["timestamp"].max() - t0).total_seconds() // 30 + 1
+        # (+1: an aircraft whose last sample is before t_max also keeps that sample)
+        assert max(1, span_s // 30) <= len(row["path"]) <= (own["timestamp"].max() - t0).total_seconds() // 30 + 2
         lons = own["longitude"].to_numpy()
         assert all(lons.min() - 1e-9 <= lon <= lons.max() + 1e-9 for lon, _ in row["path"])
         assert row["block_id"] == "crossing"
 
-    later = app_view.paths_frame(traj, _at(crossing_run, 20), _band(crossing_run))
+    later = app_view.paths_frame(points, _at(crossing_run, 20), _band(crossing_run))
     assert later["path"].map(len).sum() > full["path"].map(len).sum()
 
     levels = traj["altitude"] / 100
     lo = int(levels.min()) - 50
-    assert app_view.paths_frame(traj, t_max, (lo, lo + 10)).empty
+    assert app_view.paths_frame(points, t_max, (lo, lo + 10)).empty
+
+
+def test_track_points_thin_to_30s_and_keep_last_sample(crossing_run):
+    traj = crossing_run.trajectories
+    points = app_view.track_points(traj)
+    assert list(points.columns) == app_view.TRACK_POINT_COLUMNS
+    assert len(points) < len(traj) / 4  # 5 s samples thinned to about one per 30 s
+    last = traj.sort_values("timestamp").drop_duplicates("callsign", keep="last").set_index("callsign")
+    for cs, own in points.groupby("callsign"):
+        windows = (own["timestamp"] - pd.Timestamp(0, tz="UTC")).dt.total_seconds() // 30
+        assert windows.iloc[:-1].is_unique  # one point per 30 s window, plus the last sample
+        assert (own["timestamp"].diff().dt.total_seconds().dropna() <= 30).all()
+        assert own["timestamp"].iloc[-1] == last.loc[cs, "timestamp"]
+        assert own["longitude"].iloc[-1] == last.loc[cs, "longitude"]
 
 
 def test_positions_one_row_per_airborne_aircraft(crossing_run):
@@ -97,7 +113,8 @@ def test_summary_counts_match_frames(crossing_run):
 def test_views_handle_empty_run(empty_run):
     t = _at(empty_run, 2)
     band = _band(empty_run)
-    assert app_view.paths_frame(empty_run.trajectories, t, band).empty
+    assert app_view.track_points(empty_run.trajectories).empty
+    assert app_view.paths_frame(app_view.track_points(empty_run.trajectories), t, band).empty
     assert app_view.positions_frame(empty_run.trajectories, t, band).empty
     assert app_view.hotspot_frame(empty_run.plan, 60, band).empty
     assert app_view.hotspot_table(empty_run.plan).empty

@@ -34,3 +34,5 @@ packages = ["src/csgen"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: long-running measurement tests (run with -m slow)"]
