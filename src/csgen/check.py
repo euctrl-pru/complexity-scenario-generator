@@ -13,6 +13,9 @@ from csgen.timing import leg_times
 
 DRIFT_LIMIT_S = 120.0
 LEVEL_TOL_FL = 2.0  # slack around a hotspot's level band for aircraft still climbing or descending
+LEVEL_HOLD_TOL_FT = 300.0  # a level flight further than this from its planned level is off level...
+LEVEL_HOLD_MAX_S = 60.0  # ...and is warned when off level for longer than this...
+LEVEL_SETTLE_S = 120.0  # ...not counting this long after creation or a planned level change
 
 
 def _seconds(plan: Plan, traj: pd.DataFrame) -> np.ndarray:
@@ -74,6 +77,51 @@ def _median_offset_s(plan: Plan, h: Hotspot, traj: pd.DataFrame, t: np.ndarray) 
     return float(np.median(offsets)) if offsets else None
 
 
+def _level_bust(flight: Flight, t: np.ndarray, fl_obs: np.ndarray, sample_s: float, wind) -> tuple[int, int] | None:
+    """(planned FL, observed FL) when the flight was off its planned level too long on its level legs."""
+    times = leg_times(flight, wind)
+    off = np.zeros(len(t), dtype=bool)
+    planned = np.zeros(len(t))
+    fl, settle = flight.route[0].fl, True  # creation counts as a level change
+    for i, b in enumerate(flight.route[1:]):
+        b_fl = fl if b.fl is None else b.fl
+        if b_fl != fl:
+            fl, settle = b_fl, True
+            continue
+        start = times[i] + (LEVEL_SETTLE_S if settle else 0.0)
+        sel = (t >= start) & (t <= times[i + 1])
+        off |= sel & (np.abs(fl_obs - fl) * 100 > LEVEL_HOLD_TOL_FT)
+        planned[sel] = fl
+        settle = False
+    if off.sum() * sample_s <= LEVEL_HOLD_MAX_S:
+        return None
+    return int(np.median(planned[off])), int(round(float(np.median(fl_obs[off]))))
+
+
+def _level_warnings(plan: Plan, traj: pd.DataFrame, t: np.ndarray) -> list[str]:
+    """One warning per block whose flights did not hold their planned levels (count and an example)."""
+    rows = traj.groupby("callsign").indices
+    fl_obs = traj["altitude"].to_numpy() / 100.0
+    busts: dict[str, list[tuple[str, int, int]]] = {}
+    for f in plan.flights:
+        idx = rows.get(f.callsign)
+        if idx is None:
+            continue
+        bust = _level_bust(f, t[idx], fl_obs[idx], plan.options.sample_s, plan.options.wind)
+        if bust is not None:
+            busts.setdefault(f.block_id, []).append((f.callsign, *bust))
+    warnings = []
+    for block_id, found in busts.items():
+        cs, planned, observed = found[0]
+        if len(found) == 1:
+            warnings.append(f"{cs}: did not hold its planned level FL{planned:03d} "
+                            f"(observed FL{observed:03d}, block {block_id})")
+        else:
+            warnings.append(f"block {block_id}: {len(found)} flights did not hold their planned level, "
+                            f"e.g. {cs} planned FL{planned:03d}, observed FL{observed:03d}")
+    return warnings
+
+
 def check_run(plan: Plan, traj: pd.DataFrame) -> list[str]:
     warnings: list[str] = []
     present = set(traj["callsign"])
@@ -91,4 +139,4 @@ def check_run(plan: Plan, traj: pd.DataFrame) -> list[str]:
         offset = _median_offset_s(plan, h, traj, t)
         if offset is not None and offset > DRIFT_LIMIT_S:
             warnings.append(f"{h.id}: aircraft reach the hotspot a median {offset:.0f} s off the planned time")
-    return warnings
+    return warnings + _level_warnings(plan, traj, t)
