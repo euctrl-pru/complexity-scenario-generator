@@ -3,6 +3,7 @@ import json
 import zipfile
 
 import pandas as pd
+import pytest
 import yaml
 
 from csgen.bundle import resolved_config, write_bundle, zip_bundle
@@ -27,9 +28,10 @@ def test_bundle_contents_and_roundtrip(tmp_path, crossing_run):
         pd.read_parquet(p / "interactions.parquet"), crossing_run.interactions, check_dtype=False
     )
     flights = pd.read_parquet(p / "flights.parquet")
-    assert list(flights.columns) == ["callsign", "typecode", "t_entry", "block_id", "route"]
+    assert list(flights.columns) == ["callsign", "typecode", "t_entry", "block_id", "route", "planned_route"]
     assert len(flights) == len(crossing_run.plan.flights)
     assert json.loads(flights.route.iloc[0])[0]["fl"] is not None
+    assert (flights.planned_route == flights.route).all()  # no modifier: the planned route is the flown one
     assert (p / "scenario.scn").read_text() == crossing_run.scn
     assert len(json.loads((p / "labels.geojson").read_text())["features"]) == len(crossing_run.plan.hotspots)
 
@@ -86,3 +88,18 @@ def test_resolved_config_reloads(crossing_run):
     d = resolved_config(crossing_run)
     assert d["meta"]["versions"]["csgen"]
     assert load_config(d).seed == crossing_run.config.seed
+
+
+def test_flights_table_keeps_the_planned_and_the_flown_route(crossing_run):
+    import dataclasses
+
+    from csgen.bundle import _flights_frame
+    from csgen.model import RoutePoint
+
+    f = crossing_run.plan.flights[0]
+    moved = dataclasses.replace(f, route=[RoutePoint(p.lat + 0.1, p.lon, p.fl, p.mach, p.cas_kt) for p in f.route],
+                                planned_route=f.route)
+    plan = dataclasses.replace(crossing_run.plan, flights=[moved])
+    row = _flights_frame(dataclasses.replace(crossing_run, plan=plan)).iloc[0]
+    assert json.loads(row.route)[0]["lat"] == pytest.approx(f.route[0].lat + 0.1)
+    assert json.loads(row.planned_route)[0]["lat"] == pytest.approx(f.route[0].lat)

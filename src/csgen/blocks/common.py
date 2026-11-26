@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from csgen import geo
-from csgen.blocks.stream import ref_times
+from csgen.blocks.stream import ref_times, stream_spacing
 from csgen.compose import Ctx
 from csgen.config import BlockBase, ConfigError, effective_intensity
 from csgen.model import Hotspot, RoutePoint
@@ -62,11 +62,15 @@ def active_window(block: BlockBase, ctx: Ctx) -> tuple[float, float]:
     return t0, max(t0, t1)
 
 
-def window_ref_times(block: BlockBase, ctx: Ctx, rate_per_h: float, phase_s: float = 0.0) -> np.ndarray:
-    """Reference times at `rate_per_h` within the block's active window, with its spacing, shifted by
-    `phase_s`; a time shifted past the end of the window is dropped."""
+def window_ref_times(
+    block: BlockBase, ctx: Ctx, rate_per_h: float, phase_s: float = 0.0, field: str = "rate_per_h"
+) -> np.ndarray:
+    """Reference times at `rate_per_h` (the block's field `field`) within the block's active window, with
+    its spacing (or a bunching modifier's), shifted by `phase_s`; a time shifted past the end of the window
+    is dropped."""
     t0, t1 = active_window(block, ctx)
-    t = t0 + ref_times(rate_per_h, t1 - t0, block.spacing, 4, ctx.rng) + phase_s
+    spacing, burst = stream_spacing(block, ctx)
+    t = t0 + ref_times(rate_per_h, t1 - t0, spacing, burst, ctx.rng, field=f"{block.id}.{field}") + phase_s
     return t[t < t1]
 
 

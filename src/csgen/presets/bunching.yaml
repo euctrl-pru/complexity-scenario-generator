@@ -1,0 +1,15 @@
+name: bunching
+duration_min: 120
+intensity: 0.5
+evidence: count_variability
+airspace: {}
+options: {}
+blocks:
+  - type: stream
+    id: bunched
+    through: [0, 0]
+    track: 90
+    fl: 350
+    rate_per_h: 20
+    modifiers: [{type: bunching, main: true}]
+  - {type: stream, id: calm, through: [0, 60], track: 90, fl: 350, rate_per_h: 20}

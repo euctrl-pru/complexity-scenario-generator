@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, SerializeAsAny, ValidationError, ValidationInfo, field_validator, model_validator,
+)
 from shapely.geometry import Point
 
 from csgen.geo import to_latlon
@@ -38,13 +40,61 @@ class OptionsConfig(BaseModel):
     wind: dict | None = None  # WindConfig arrives in a later task
 
 
+class ModifierConfig(BaseModel):
+    """Base of the modifier models (registered by `csgen.modifiers`); dispatched on `type`."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: str
+    intensity: float = Field(0.5, ge=0.0, le=1.0)
+    main: bool = False
+
+
+_MODIFIER_REGISTRY: dict[str, type[ModifierConfig]] = {}
+
+
+def register_modifier(model: type[ModifierConfig]) -> type[ModifierConfig]:
+    """Class decorator: register a modifier model under its `type` default."""
+    type_name = model.model_fields["type"].default
+    if not isinstance(type_name, str):
+        raise TypeError(f"{model.__name__} must declare a string default for 'type'")
+    _MODIFIER_REGISTRY[type_name] = model
+    return model
+
+
+def _build_modifier(raw: Any, where: str) -> ModifierConfig:
+    """A modifier model from a mapping; errors start with `where` ('<block id>.modifiers[<i>]')."""
+    if isinstance(raw, ModifierConfig):
+        return raw
+    import csgen.modifiers  # noqa: F401  (registers the modifier types; lazy to avoid an import cycle)
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: modifier must be a mapping, got {type(raw).__name__}")
+    type_name = raw.get("type")
+    model = _MODIFIER_REGISTRY.get(type_name) if isinstance(type_name, str) else None
+    if model is None:
+        known = ", ".join(sorted(_MODIFIER_REGISTRY)) or "none registered"
+        raise ConfigError(f"{where}.type: unknown modifier type {type_name!r} (known: {known})")
+    try:
+        return model.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(_format_errors(exc, prefix=f"{where}.")) from exc
+
+
 class BlockBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: str
     id: str
     intensity: float = Field(0.5, ge=0.0, le=1.0)
     main: bool = False
-    modifiers: list[dict] = []  # ModifierConfig arrives in a later task
+    modifiers: list[SerializeAsAny[ModifierConfig]] = []
+
+    @field_validator("modifiers", mode="before")
+    @classmethod
+    def _dispatch_modifiers(cls, v: Any, info: ValidationInfo) -> Any:
+        if not isinstance(v, list):
+            return v
+        block_id = info.data.get("id", "<unnamed>")
+        return [_build_modifier(m, f"{block_id}.modifiers[{i}]") for i, m in enumerate(v)]
 
 
 _REGISTRY: dict[str, type[BlockBase]] = {}
@@ -84,7 +134,18 @@ def _build_block(raw: Any) -> BlockBase:
     try:
         return model.model_validate(raw)
     except ValidationError as exc:
+        inner = _inner_config_error(exc)
+        if inner is not None:  # a modifier's error already names its block and position
+            raise inner from exc
         raise ConfigError(_format_errors(exc, prefix=f"{block_id}.")) from exc
+
+
+def _inner_config_error(exc: ValidationError) -> ConfigError | None:
+    for err in exc.errors():
+        inner = err.get("ctx", {}).get("error")
+        if isinstance(inner, ConfigError):
+            return inner
+    return None
 
 
 def _build_blocks(raw_blocks: Any) -> Any:
@@ -151,11 +212,9 @@ def load_config(source: str | Path | dict) -> ScenarioConfig:
         return ScenarioConfig.model_validate(data)
     except ValidationError as exc:
         # ConfigError raised while dispatching blocks is wrapped by pydantic; unwrap it.
-        for err in exc.errors():
-            ctx = err.get("ctx", {})
-            inner = ctx.get("error")
-            if isinstance(inner, ConfigError):
-                raise inner from exc
+        inner = _inner_config_error(exc)
+        if inner is not None:
+            raise inner from exc
         raise ConfigError(_format_errors(exc)) from exc
 
 
@@ -201,8 +260,8 @@ def lerp(lo: float, hi: float, intensity: float) -> float:
     return lo + (hi - lo) * intensity
 
 
-def effective_intensity(cfg: ScenarioConfig, block: BlockBase) -> float:
-    """The preset knob drives main blocks only; other blocks keep their own intensity."""
+def effective_intensity(cfg: ScenarioConfig, block: BlockBase | ModifierConfig) -> float:
+    """The preset knob drives main blocks and modifiers only; the others keep their own intensity."""
     if cfg.intensity is not None and block.main:
         return cfg.intensity
     return block.intensity

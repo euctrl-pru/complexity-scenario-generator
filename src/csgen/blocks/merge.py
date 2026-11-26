@@ -11,7 +11,7 @@ from pydantic import Field
 from csgen.blocks.common import (
     active_window, check_timing, fold_angle, hotspot_for_point, interaction_radius_nm, window_ref_times,
 )
-from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
+from csgen.blocks.stream import MIN_GAP_S, along, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
     BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
@@ -38,7 +38,6 @@ class MergeConfig(BlockBase):
     t_end_min: float | None = None  # None -> scenario duration
 
 
-MIN_GAP_S = 50.0  # closest planned spacing in the merged flow, about 6.5 NM at M0.78
 RATE_MIN, RATE_MAX = 4.0, 20.0  # per inbound stream, for intensity 0 and 1
 
 

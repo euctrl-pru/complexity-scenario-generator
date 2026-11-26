@@ -11,12 +11,17 @@ from shapely.geometry import LineString, Polygon
 
 from csgen import geo
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
-from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import (
+    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+)
 from csgen.model import Airspace, Flight, Hotspot, RoutePoint, Wind
 from csgen.timing import leg_times, position_at, route_times
 
 CORRIDOR_HALF_WIDTH_NM = 5.0
-BURST_GAP_S = 60.0
+BURST_GAP_S = 60.0  # between members of a burst
+# Closest planned in-trail spacing, about 6.5 NM at M0.78: with conflict resolution off, two aircraft on the
+# same route, level and speed closer than ~5 NM stay in conflict for the whole route.
+MIN_GAP_S = 50.0
 
 
 @register_block
@@ -66,12 +71,57 @@ def local_route(
 
 
 def straight_route(
-    airspace: Airspace, through_xy: tuple[float, float], track: float, fl: int, mach: float, cas_kt: float | None
+    airspace: Airspace,
+    through_xy: tuple[float, float],
+    track: float,
+    fl: int,
+    mach: float,
+    cas_kt: float | None,
+    turn: tuple[tuple[float, float], float] | None = None,
 ) -> list[RoutePoint]:
-    """Entry point (EXTEND_NM outside the boundary), the through point, exit point (EXTEND_NM outside)."""
+    """Entry point (EXTEND_NM outside the boundary), the through point, exit point (EXTEND_NM outside).
+
+    With `turn=(at_xy, angle)` (`at_xy` on the line at or after the through point) the route turns by
+    `angle` degrees (positive: right) at `at_xy` and leaves along `track + angle`.
+    """
     enter, leave = chord_ends(airspace, through_xy, track)
-    entry, exit_ = along(enter, track, -EXTEND_NM), along(leave, track, EXTEND_NM)
-    return local_route(airspace, [(*entry, fl), (*through_xy, fl), (*exit_, fl)], mach, cas_kt)
+    entry = along(enter, track, -EXTEND_NM)
+    if turn is None or turn[1] == 0:
+        return local_route(airspace, [(*entry, fl), (*through_xy, fl), (*along(leave, track, EXTEND_NM), fl)],
+                           mach, cas_kt)
+    at, angle = turn
+    points = [entry, through_xy] + ([] if math.dist(at, through_xy) < 1e-6 else [at])
+    route = local_route(airspace, [(x, y, fl) for x, y in points], mach, cas_kt)
+    # The leg out starts on the great-circle bearing of the leg in plus `angle`, so the turn at `at` is
+    # exactly `angle` as flown; it ends EXTEND_NM beyond the boundary.
+    a, b = route[-2], route[-1]
+    out_brg = (geo.bearing_deg(b.lat, b.lon, a.lat, a.lon) + 180.0 + angle) % 360.0
+    _, leave = chord_ends(airspace, at, out_brg)
+    lat, lon = geo.destination(b.lat, b.lon, out_brg, math.dist(at, leave) + EXTEND_NM)
+    return route + [RoutePoint(lat, lon, fl)]
+
+
+def modifier_of(block: BlockBase, type_name: str):
+    """The block's modifier of `type_name`, or None (a block has at most one of each type)."""
+    return next((m for m in block.modifiers if m.type == type_name), None)
+
+
+def stream_spacing(block: BlockBase, ctx: Ctx) -> tuple[str, int]:
+    """(spacing, burst) the block's streams are built with: its own, or `bunched` from a bunching modifier."""
+    m = modifier_of(block, "bunching")
+    if m is not None:
+        burst = m.burst_size(effective_intensity(ctx.cfg, m))
+        if burst > 1:
+            return "bunched", burst
+    return block.spacing, getattr(block, "burst", 4)
+
+
+def stream_turn(block: BlockBase, ctx: Ctx) -> tuple[tuple[float, float], float] | None:
+    """(at, angle) of the block's turn modifier, or None."""
+    m = modifier_of(block, "turn")
+    if m is None:
+        return None
+    return tuple(m.at), m.turn_angle(effective_intensity(ctx.cfg, m))
 
 
 def entry_offset_s(route: list[RoutePoint], wind: Wind | None = None, through_index: int = 1) -> float:
@@ -80,11 +130,20 @@ def entry_offset_s(route: list[RoutePoint], wind: Wind | None = None, through_in
 
 
 def ref_times(
-    rate_per_h: float, duration_s: float, spacing: str, burst: int, rng: np.random.Generator, offset_s: float = 0.0
+    rate_per_h: float,
+    duration_s: float,
+    spacing: str,
+    burst: int,
+    rng: np.random.Generator,
+    offset_s: float = 0.0,
+    field: str = "rate_per_h",
 ) -> np.ndarray:
     """Sorted times at which aircraft pass the through point, all within [0, duration_s).
 
-    `offset_s` is a phase offset: the pattern is shifted and wrapped around the duration.
+    `poisson` gaps are MIN_GAP_S plus an exponential with the remaining mean headway (ConfigError naming
+    `field` when the mean headway is below MIN_GAP_S). `bunched` puts bursts of `burst` aircraft
+    BURST_GAP_S apart around evenly spaced centres; the burst is reduced where neighbouring bursts would
+    overlap. `offset_s` is a phase offset: the pattern is shifted and wrapped around the duration.
     """
     n = int(round(rate_per_h * duration_s / 3600.0))
     if n <= 0 or rate_per_h <= 0:
@@ -92,11 +151,19 @@ def ref_times(
     if spacing == "even":
         t = np.arange(n) * (3600.0 / rate_per_h)
     elif spacing == "poisson":
-        gaps = rng.exponential(3600.0 / rate_per_h, size=n * 2 + 20)
+        headway = 3600.0 / rate_per_h
+        if headway < MIN_GAP_S:
+            raise ConfigError(
+                f"{field}: poisson spacing keeps aircraft at least {MIN_GAP_S:g} s apart, so the rate can be at "
+                f"most {3600.0 / MIN_GAP_S:g}/h; {rate_per_h:g}/h gives a mean headway of {headway:.0f} s"
+            )
+        gaps = MIN_GAP_S + rng.exponential(headway - MIN_GAP_S, size=n * 2 + 20)
         t = np.cumsum(gaps)
         t = t[t < duration_s]
     elif spacing == "bunched":
         burst = max(1, burst)
+        while burst > 1 and duration_s / math.ceil(n / burst) < burst * BURST_GAP_S:
+            burst -= 1
         centres = math.ceil(n / burst)
         idx = np.arange(n)
         centre_t = (idx // burst + 0.5) * (duration_s / centres)
@@ -111,12 +178,18 @@ def default_ref_times(cfg: StreamConfig, ctx: Ctx) -> np.ndarray:
     rate = cfg.rate_per_h
     if rate is None:
         rate = lerp(cfg.rate_min, cfg.rate_max, effective_intensity(ctx.cfg, cfg))
-    return ref_times(rate, ctx.duration_s, cfg.spacing, cfg.burst, ctx.rng)
+    spacing, burst = stream_spacing(cfg, ctx)
+    return ref_times(rate, ctx.duration_s, spacing, burst, ctx.rng, field=f"{cfg.id}.rate_per_h")
+
+
+def stream_route(cfg: StreamConfig, ctx: Ctx) -> list[RoutePoint]:
+    """The stream's route, with its turn modifier's turn if it has one."""
+    return straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt, stream_turn(cfg, ctx))
 
 
 def make_stream(cfg: StreamConfig, ctx: Ctx, t_ref: np.ndarray | None = None) -> list[Flight]:
     """One flight per reference time; flight i passes the through point at t_ref[i]."""
-    route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt)
+    route = stream_route(cfg, ctx)
     if t_ref is None:
         t_ref = default_ref_times(cfg, ctx)
     return flights_on_route(route, ctx, t_ref, block_id=cfg.id, typecode=cfg.typecode)
@@ -162,14 +235,14 @@ def build_stream(cfg: StreamConfig, ctx: Ctx) -> BlockOutput:
     flights = make_stream(cfg, ctx, t_ref)
     if not (cfg.label_density and flights):
         return BlockOutput(flights, [])
-    route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt)
+    route = stream_route(cfg, ctx)
     polygon = geo.corridor([(p.lat, p.lon) for p in route], CORRIDOR_HALF_WIDTH_NM).intersection(ctx.airspace.polygon)
     hotspot = Hotspot(
         id=f"{cfg.id}:density", block_id=cfg.id, drivers=["density"], polygon=polygon,
         fl_min=cfg.fl - 10, fl_max=cfg.fl + 10,
         t_start=float(t_ref[0]), t_end=float(t_ref[-1]),
         intensity=effective_intensity(ctx.cfg, cfg),
-        params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": cfg.spacing},
+        params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": stream_spacing(cfg, ctx)[0]},
         callsigns=[f.callsign for f in flights],
     )
     return BlockOutput(flights, [hotspot])

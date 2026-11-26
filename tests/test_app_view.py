@@ -132,6 +132,20 @@ def test_config_yaml_round_trips(name):
     assert load_config(app_view.config_yaml(cfg)) == cfg
 
 
+@pytest.mark.parametrize("name", list_presets())
+def test_block_rows_one_text_row_per_block(name):
+    cfg = load_preset(name)
+    rows = app_view.block_rows(cfg)
+    assert list(rows["id"]) == [b.id for b in cfg.blocks]
+    assert all(isinstance(v, str) for v in rows.to_numpy().ravel() if v == v)
+
+
+def test_block_rows_show_modifiers_compactly():
+    rows = app_view.block_rows(load_preset("turning_traffic")).set_index("id")
+    assert rows.loc["turning", "modifiers"] == "turn(intensity=0.5, main, at=[20, 0])"
+    assert rows.loc["straight", "modifiers"] == ""
+
+
 def test_app_view_imports_neither_streamlit_nor_minisky():
     code = "import sys, csgen.app_view; print(sorted(m for m in ('streamlit', 'minisky', 'pydeck') if m in sys.modules))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout

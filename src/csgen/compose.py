@@ -92,6 +92,7 @@ def wind_of(cfg: ScenarioConfig) -> Wind | None:
 
 def compose(cfg: ScenarioConfig) -> Plan:
     import csgen.blocks  # noqa: F401  (registers the block builders)
+    from csgen.modifiers import apply_modifiers, validate_modifiers
 
     a = cfg.airspace
     airspace = Airspace.rectangle(a.center, a.width_nm, a.height_nm, a.fl_min, a.fl_max)
@@ -100,6 +101,7 @@ def compose(cfg: ScenarioConfig) -> Plan:
             raise ConfigError(f"{block.id}.type: no builder registered for block type {block.type!r}")
         if block.type in _VALIDATORS:
             _VALIDATORS[block.type](cfg, block)
+        validate_modifiers(cfg, block)
 
     wind = wind_of(cfg)
     o = cfg.options
@@ -111,7 +113,7 @@ def compose(cfg: ScenarioConfig) -> Plan:
     flights: list[Flight] = []
     hotspots: list[Hotspot] = []
     for block in cfg.blocks:
-        out = _BUILDERS[block.type](block, ctx)
+        out = apply_modifiers(block, _BUILDERS[block.type](block, ctx), ctx)
         flights += out.flights
         hotspots += out.hotspots
     flights.sort(key=lambda f: (f.t_entry, f.callsign))

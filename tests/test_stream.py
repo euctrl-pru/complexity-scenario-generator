@@ -5,7 +5,10 @@ from csgen import geo, timing
 from csgen.compose import Ctx
 from csgen.config import load_config
 from csgen.model import Airspace
-from csgen.blocks.stream import StreamConfig, entry_offset_s, make_stream, ref_times, straight_route
+from csgen.blocks.stream import (
+    BURST_GAP_S, MIN_GAP_S, StreamConfig, entry_offset_s, make_stream, ref_times, straight_route,
+)
+from csgen.config import ConfigError
 
 AS = Airspace.rectangle((50.0, 5.0), 200, 200, 245, 410)
 
@@ -57,6 +60,28 @@ def test_poisson_count_near_expectation():
     t = ref_times(12, 7200, "poisson", 4, np.random.default_rng(0))
     assert 0.6 * 24 <= len(t) <= 1.4 * 24
     assert np.all(np.diff(t) >= 0) and t[-1] < 7200
+
+
+def test_poisson_keeps_the_minimum_in_trail_gap_and_the_mean_headway():
+    t = ref_times(40, 360000, "poisson", 4, np.random.default_rng(0))
+    gaps = np.diff(t)
+    assert gaps.min() >= MIN_GAP_S
+    assert gaps.mean() == pytest.approx(90, rel=0.03)  # 3600 / 40
+    assert (gaps < 60).sum() > 0.05 * len(gaps)  # still random: many gaps close to the minimum
+
+
+def test_poisson_rate_above_one_per_minimum_gap_is_rejected():
+    with pytest.raises(ConfigError, match=r"^s\.rate_per_h: .*50 s"):
+        ref_times(80, 7200, "poisson", 4, np.random.default_rng(0), field="s.rate_per_h")
+
+
+def test_bunched_bursts_never_overlap():
+    # 60/h over 2000 s with bursts of 8: 5 bursts 400 s apart would each last 420 s; the burst is reduced
+    # so members of neighbouring bursts are never closer than BURST_GAP_S.
+    for rate, burst, duration in ((60, 8, 2000), (45, 8, 2400), (30, 6, 2400), (20, 7, 2400)):
+        t = ref_times(rate, duration, "bunched", burst, np.random.default_rng(0))
+        assert len(t) == round(rate * duration / 3600)
+        assert np.diff(t).min() >= BURST_GAP_S - 1e-9
 
 
 def test_zero_rate_gives_no_times():

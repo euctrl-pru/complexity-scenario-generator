@@ -85,8 +85,8 @@ def build_vertical(cfg: VerticalConfig, ctx: Ctx) -> BlockOutput:
     mover_rate = cfg.mover_rate_per_h
     if mover_rate is None:
         mover_rate = lerp(2, 24, effective_intensity(ctx.cfg, cfg))
-    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h, cfg.phase_s)
-    mover_ref = window_ref_times(cfg, ctx, mover_rate, cfg.phase_s)
+    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h, cfg.phase_s, field="cruise_rate_per_h")
+    mover_ref = window_ref_times(cfg, ctx, mover_rate, cfg.phase_s, field="mover_rate_per_h")
     # Share the reference times: the sparser stream reuses a spread subset of the denser stream's times,
     # so each aircraft of the sparser stream meets one of the other at `at`.
     if 0 < len(mover_ref) <= len(cruise_ref):

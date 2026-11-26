@@ -57,6 +57,9 @@ class Flight:
     t_entry: float
     route: list[RoutePoint]  # route[0] is the creation point and must have fl and a speed
     block_id: str
+    # The route the flight was meant to fly, when `route` deviates from it on purpose (non-conformance);
+    # None means equal to `route`. Deviation metrics measure against it.
+    planned_route: list[RoutePoint] | None = None
 
 
 @dataclass

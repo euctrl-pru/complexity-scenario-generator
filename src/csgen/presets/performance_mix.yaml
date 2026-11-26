@@ -1,0 +1,17 @@
+name: performance_mix
+duration_min: 120
+intensity: 0.5
+evidence: speed_dispersion
+airspace: {}
+options: {}
+blocks:
+  # FL250 so the turboprops (AT76, 220 kt CAS, ceiling FL250) fit; jets fly their CAS below the crossover.
+  - type: stream
+    id: mixed
+    through: [0, 0]
+    track: 90
+    fl: 250
+    rate_per_h: 12
+    cas_kt: 300
+    modifiers: [{type: fleet_mix, main: true}]
+  - {type: stream, id: calm, through: [0, 60], track: 90, fl: 250, rate_per_h: 12, cas_kt: 300}

@@ -194,10 +194,7 @@ with st.sidebar:
     st.toggle("Conflict resolution", key="resolution")
     preset = load_preset(st.session_state["preset"])
     with st.expander("Block parameters"):
-        st.dataframe(
-            pd.DataFrame([{k: str(v) for k, v in b.model_dump(mode="json").items()} for b in preset.blocks]),
-            hide_index=True,
-        )
+        st.dataframe(app_view.block_rows(preset), hide_index=True)
     with st.expander("Advanced (YAML)"):
         st.text_area("Config", key="yaml", height=360,
                      help="Edit to combine blocks freely. Seed, intensity, duration and resolution "

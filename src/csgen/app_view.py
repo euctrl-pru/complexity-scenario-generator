@@ -238,6 +238,32 @@ def summary(run: Run) -> dict:
     }
 
 
+def _modifier_text(m: dict) -> str:
+    """'turn(at=[20, 0], main)': the type, then the fields that are set, defaults left out."""
+    parts = []
+    for k, v in m.items():
+        if k == "type" or v is None or (k == "main" and not v):
+            continue
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        elif isinstance(v, list):
+            v = [int(x) if isinstance(x, float) and x.is_integer() else x for x in v]
+        parts.append("main" if k == "main" else f"{k}={v}")
+    return f"{m['type']}({', '.join(parts)})"
+
+
+def block_rows(cfg: ScenarioConfig) -> pd.DataFrame:
+    """One row of text per block for the read-only parameter table; modifiers as `type(field=value, ...)`."""
+    rows = []
+    for b in cfg.blocks:
+        d = b.model_dump(mode="json")
+        mods = d.pop("modifiers", [])
+        row = {k: str(v) for k, v in d.items()}
+        row["modifiers"] = "; ".join(_modifier_text(m) for m in mods)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def config_yaml(cfg: ScenarioConfig) -> str:
     """The full config as YAML for the advanced editor; `load_config` reads it back unchanged."""
     data = cfg.model_dump(mode="json", exclude_none=True, exclude={"meta"})

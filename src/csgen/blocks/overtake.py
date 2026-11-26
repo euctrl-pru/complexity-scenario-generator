@@ -57,7 +57,7 @@ def _fast_ref_times(cfg: OvertakeConfig, ctx: Ctx, slow_ref: np.ndarray, rate: f
     along the middle 60 % of the route inside the airspace; it is matched with the slow aircraft that
     reaches that point inside the run closest to the nominal time.
     """
-    nominal = window_ref_times(cfg, ctx, rate)
+    nominal = window_ref_times(cfg, ctx, rate, field="fast_rate_per_h")
     if len(slow_ref) == 0:
         return nominal
     enter, leave = chord_ends(ctx.airspace, cfg.through, cfg.track)
@@ -81,7 +81,7 @@ def build_overtake(cfg: OvertakeConfig, ctx: Ctx) -> BlockOutput:
         fast_rate = lerp(2, 20, effective_intensity(ctx.cfg, cfg))
     slow_route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.slow_mach, None)
     fast_route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.fast_mach, None)
-    slow_ref = window_ref_times(cfg, ctx, cfg.slow_rate_per_h)
+    slow_ref = window_ref_times(cfg, ctx, cfg.slow_rate_per_h, field="slow_rate_per_h")
     fast_ref = _fast_ref_times(cfg, ctx, slow_ref, fast_rate)
     flights = flights_on_route(slow_route, ctx, slow_ref, block_id=cfg.id, typecode=cfg.typecode)
     flights += flights_on_route(fast_route, ctx, fast_ref, block_id=cfg.id, typecode=cfg.typecode)

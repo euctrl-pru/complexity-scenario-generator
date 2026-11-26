@@ -15,7 +15,7 @@ import yaml
 from csgen.labels import to_geojson
 from csgen.run import Run
 
-FLIGHT_COLUMNS = ["callsign", "typecode", "t_entry", "block_id", "route"]
+FLIGHT_COLUMNS = ["callsign", "typecode", "t_entry", "block_id", "route", "planned_route"]
 
 
 def resolved_config(run: Run) -> dict:
@@ -28,13 +28,16 @@ def resolved_config(run: Run) -> dict:
     return d
 
 
+def _route_json(route) -> str:
+    return json.dumps([{"lat": p.lat, "lon": p.lon, "fl": p.fl, "mach": p.mach, "cas_kt": p.cas_kt} for p in route])
+
+
 def _flights_frame(run: Run) -> pd.DataFrame:
+    """One row per flight: `route` as flown, `planned_route` as meant (they differ under non-conformance)."""
     rows = [
         {
             "callsign": f.callsign, "typecode": f.typecode, "t_entry": f.t_entry, "block_id": f.block_id,
-            "route": json.dumps([
-                {"lat": p.lat, "lon": p.lon, "fl": p.fl, "mach": p.mach, "cas_kt": p.cas_kt} for p in f.route
-            ]),
+            "route": _route_json(f.route), "planned_route": _route_json(f.planned_route or f.route),
         }
         for f in run.plan.flights
     ]
