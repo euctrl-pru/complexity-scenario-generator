@@ -1,0 +1,17 @@
+name: non_nominal_event
+duration_min: 120
+intensity: 0.5
+evidence: n_vertical
+airspace: {}
+options: {}
+# dense_ordered's five lanes, with one A333 descending southbound from FL390 to FL250 through them at
+# t = 15 min. It descends at 3171 ft/min (the steepest minisky flies for the type) over 33 NM, passing
+# the lane levels FL370-FL330 between about 5 and 14 NM after `at`; radius_nm 20 keeps every loss of
+# separation with lane traffic (5 NM around the descender) inside the disc around the descent midpoint.
+blocks:
+  - {type: stream, id: lane1, through: [0, -24], track: 90, fl: 330, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane2, through: [0, -12], track: 90, fl: 340, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane3, through: [0, 0], track: 90, fl: 350, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane4, through: [0, 12], track: 90, fl: 360, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane5, through: [0, 24], track: 90, fl: 370, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: event, id: event, at: [0, 16], track: 180, from_fl: 390, to_fl: 250, t_min: 15, typecode: A333, radius_nm: 20}
