@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-import numpy as np
-
-from csgen.blocks.common import hotspot_for_point
-from csgen.blocks.stream import StreamConfig, make_stream, ref_times
+from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_times
+from csgen.blocks.stream import StreamConfig, make_stream
 from csgen.compose import BlockOutput, Ctx, register
 from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
 
@@ -20,7 +18,9 @@ class CrossingConfig(BlockBase):
     angle: float = 90  # second stream track = track + angle
     fl: int = 350
     fl_b: int | None = None  # second stream level; None -> fl
-    rate_per_h: float | None = None  # per stream; None -> lerp(4, 30, intensity)
+    rate_per_h: float | None = None  # per stream; None -> lerp(rate_min, rate_max, intensity)
+    rate_min: float = 4  # used only when rate_per_h is None
+    rate_max: float = 30
     mach: float = 0.78
     typecode: str = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
@@ -30,6 +30,7 @@ class CrossingConfig(BlockBase):
 
 
 def _validate(cfg: ScenarioConfig, block: CrossingConfig) -> None:
+    check_timing(block, positive=("radius_nm",), rates=("rate_per_h", "rate_min", "rate_max"))
     check_point(cfg, block.id, "at", block.at)
     check_fl(cfg, block.id, "fl", block.fl)
     if block.fl_b is not None:
@@ -40,10 +41,8 @@ def _validate(cfg: ScenarioConfig, block: CrossingConfig) -> None:
 def build_crossing(cfg: CrossingConfig, ctx: Ctx) -> BlockOutput:
     rate = cfg.rate_per_h
     if rate is None:
-        rate = lerp(4, 30, effective_intensity(ctx.cfg, cfg))
-    t0 = cfg.t_start_min * 60.0
-    t1 = ctx.duration_s if cfg.t_end_min is None else min(cfg.t_end_min * 60.0, ctx.duration_s)
-    t_ref = t0 + ref_times(rate, max(0.0, t1 - t0), cfg.spacing, 4, ctx.rng)
+        rate = lerp(cfg.rate_min, cfg.rate_max, effective_intensity(ctx.cfg, cfg))
+    t_ref = window_ref_times(cfg, ctx, rate)
     fl_b = cfg.fl if cfg.fl_b is None else cfg.fl_b
     common = dict(id=cfg.id, through=cfg.at, mach=cfg.mach, typecode=cfg.typecode)
     arm_a = StreamConfig(track=cfg.track, fl=cfg.fl, **common)

@@ -1,0 +1,9 @@
+name: climb_through_crossing
+duration_min: 120
+intensity: 0.5
+evidence: n_horizontal
+airspace: {}
+options: {}
+blocks:
+  - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 90, fl: 350, radius_nm: 20, main: true}
+  - {type: vertical, id: climb, at: [0, 0], cruise_track: 90, cruise_rate_per_h: 0, cruise_fl: 350, mover_track: 45, from_fl: 290, to_fl: 390, typecode: B38M, radius_nm: 20, main: true}

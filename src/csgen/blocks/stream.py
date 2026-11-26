@@ -36,29 +36,47 @@ class StreamConfig(BlockBase):
     label_density: bool = False
 
 
-def straight_route(
-    airspace: Airspace, through_xy: tuple[float, float], track: float, fl: int, mach: float, cas_kt: float | None
-) -> list[RoutePoint]:
-    """Entry point (EXTEND_NM outside the boundary), the through point, exit point (EXTEND_NM outside)."""
+def chord_ends(
+    airspace: Airspace, through_xy: tuple[float, float], track: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Local points where the line along `track` through `through_xy` enters and leaves the airspace."""
     centre = airspace.center
     local_poly = Polygon([geo.to_local(centre, lat, lon) for lon, lat in airspace.polygon.exterior.coords])
     ux, uy = math.sin(math.radians(track)), math.cos(math.radians(track))
     x0, y0 = through_xy
     reach = 10.0 * max(local_poly.bounds[2] - local_poly.bounds[0], local_poly.bounds[3] - local_poly.bounds[1])
     chord = LineString([(x0 - ux * reach, y0 - uy * reach), (x0 + ux * reach, y0 + uy * reach)]).intersection(local_poly)
-    (ex, ey), (qx, qy) = chord.coords[0], chord.coords[-1]
-    entry = (ex - ux * EXTEND_NM, ey - uy * EXTEND_NM)
-    exit_ = (qx + ux * EXTEND_NM, qy + uy * EXTEND_NM)
+    return chord.coords[0], chord.coords[-1]
+
+
+def along(xy: tuple[float, float], track: float, dist_nm: float) -> tuple[float, float]:
+    """Local point `dist_nm` from `xy` along `track` (negative: backwards)."""
+    return (xy[0] + math.sin(math.radians(track)) * dist_nm, xy[1] + math.cos(math.radians(track)) * dist_nm)
+
+
+def local_route(
+    airspace: Airspace, points: list[tuple[float, float, int]], mach: float, cas_kt: float | None
+) -> list[RoutePoint]:
+    """Route through local (x_nm, y_nm, fl) points; the speed is set on the first point."""
     route = []
-    for i, xy in enumerate((entry, (x0, y0), exit_)):
-        lat, lon = geo.to_latlon(centre, *xy)
+    for i, (x, y, fl) in enumerate(points):
+        lat, lon = geo.to_latlon(airspace.center, x, y)
         route.append(RoutePoint(lat, lon, fl, mach, cas_kt) if i == 0 else RoutePoint(lat, lon, fl))
     return route
 
 
-def entry_offset_s(route: list[RoutePoint], wind: Wind | None = None) -> float:
-    """Estimated time from the entry point to the through point (route[1])."""
-    return route_times(route, wind)[1]
+def straight_route(
+    airspace: Airspace, through_xy: tuple[float, float], track: float, fl: int, mach: float, cas_kt: float | None
+) -> list[RoutePoint]:
+    """Entry point (EXTEND_NM outside the boundary), the through point, exit point (EXTEND_NM outside)."""
+    enter, leave = chord_ends(airspace, through_xy, track)
+    entry, exit_ = along(enter, track, -EXTEND_NM), along(leave, track, EXTEND_NM)
+    return local_route(airspace, [(*entry, fl), (*through_xy, fl), (*exit_, fl)], mach, cas_kt)
+
+
+def entry_offset_s(route: list[RoutePoint], wind: Wind | None = None, through_index: int = 1) -> float:
+    """Estimated time from the entry point to the through point (route[through_index])."""
+    return route_times(route, wind)[through_index]
 
 
 def ref_times(
@@ -97,31 +115,39 @@ def default_ref_times(cfg: StreamConfig, ctx: Ctx) -> np.ndarray:
 
 
 def make_stream(cfg: StreamConfig, ctx: Ctx, t_ref: np.ndarray | None = None) -> list[Flight]:
-    """One flight per reference time; flight i passes the through point at t_ref[i].
-
-    t_entry = t_ref - entry offset. A flight whose planned entry is before t=0 starts at t=0 at its
-    estimated position on the route (warm start), so indices stay aligned across streams sharing
-    `t_ref`. Only a flight already past its last route point at t=0 is dropped.
-    """
+    """One flight per reference time; flight i passes the through point at t_ref[i]."""
     route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt)
-    offset = entry_offset_s(route, ctx.wind)
     if t_ref is None:
         t_ref = default_ref_times(cfg, ctx)
+    return flights_on_route(route, ctx, t_ref, block_id=cfg.id, typecode=cfg.typecode)
+
+
+def flights_on_route(
+    route: list[RoutePoint], ctx: Ctx, t_ref: np.ndarray, *, block_id: str, typecode: str, through_index: int = 1
+) -> list[Flight]:
+    """One flight per reference time along `route`; flight i passes route[through_index] at t_ref[i].
+
+    t_entry = t_ref - entry offset. A flight whose planned entry is before t=0 starts at t=0 at its
+    estimated position and level on the route (warm start, possibly mid-climb), so indices stay aligned
+    across streams sharing `t_ref`. Only a flight already past its last route point at t=0 is dropped.
+    """
+    offset = entry_offset_s(route, ctx.wind, through_index)
+    mach, cas_kt = route[0].mach, route[0].cas_kt
     flights = []
     for ref in t_ref:
         t_entry = float(ref) - offset
         pts = [replace(p) for p in route]
         if t_entry < 0:
-            planned = Flight("", cfg.typecode, t_entry, pts, cfg.id)
+            planned = Flight("", typecode, t_entry, pts, block_id)
             pos = position_at(planned, 0.0, ctx.wind)
             if pos is None:
                 continue
             times = leg_times(planned, ctx.wind)
             ahead = [p for p, t in zip(pts, times) if t > 0]
             lat, lon, fl = pos
-            pts = [RoutePoint(lat, lon, round(fl), cfg.mach, cfg.cas_kt)] + ahead
+            pts = [RoutePoint(lat, lon, round(fl), mach, cas_kt)] + ahead
             t_entry = 0.0
-        flights.append(Flight(ctx.callsign(cfg.id), cfg.typecode, t_entry, pts, cfg.id))
+        flights.append(Flight(ctx.callsign(block_id), typecode, t_entry, pts, block_id))
     return flights
 
 

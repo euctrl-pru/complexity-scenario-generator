@@ -5,12 +5,67 @@ from __future__ import annotations
 import numpy as np
 
 from csgen import geo
+from csgen.blocks.stream import ref_times
 from csgen.compose import Ctx
-from csgen.config import BlockBase, effective_intensity
-from csgen.model import Hotspot
+from csgen.config import BlockBase, ConfigError, effective_intensity
+from csgen.model import Hotspot, RoutePoint
 
 HOTSPOT_TIME_MARGIN_S = 120.0
+HOTSPOT_TIME_MARGIN_S_PER_NM = 8.0  # about the time to cross one NM at 450 kt
 HOTSPOT_FL_MARGIN = 10
+
+
+def check_timing(block: BlockBase, *, positive: tuple[str, ...] = (), rates: tuple[str, ...] = ()) -> None:
+    """Validate a timed block: active window, strictly positive sizes, non-negative rates (None allowed)."""
+    if block.t_start_min < 0:
+        raise ConfigError(f"{block.id}.t_start_min: must be >= 0, got {block.t_start_min:g}")
+    if block.t_end_min is not None and block.t_end_min <= block.t_start_min:
+        raise ConfigError(
+            f"{block.id}.t_end_min: must be after t_start_min ({block.t_start_min:g}), got {block.t_end_min:g}"
+        )
+    for name in positive:
+        value = getattr(block, name)
+        if not value > 0:
+            raise ConfigError(f"{block.id}.{name}: must be > 0, got {value:g}")
+    for name in rates:
+        value = getattr(block, name)
+        if value is not None and value < 0:
+            raise ConfigError(f"{block.id}.{name}: must be >= 0, got {value:g}")
+
+
+def active_window(block: BlockBase, ctx: Ctx) -> tuple[float, float]:
+    """(start, end) in seconds of a timed block's reference times."""
+    t0 = block.t_start_min * 60.0
+    t1 = ctx.duration_s if block.t_end_min is None else min(block.t_end_min * 60.0, ctx.duration_s)
+    return t0, max(t0, t1)
+
+
+def window_ref_times(block: BlockBase, ctx: Ctx, rate_per_h: float) -> np.ndarray:
+    """Reference times at `rate_per_h` within the block's active window, with its spacing."""
+    t0, t1 = active_window(block, ctx)
+    return t0 + ref_times(rate_per_h, t1 - t0, block.spacing, 4, ctx.rng)
+
+
+def corridor_hotspot(
+    block: BlockBase,
+    ctx: Ctx,
+    drivers: list[str],
+    route: list[RoutePoint],
+    half_width_nm: float,
+    fl: int,
+    window: tuple[float, float],
+    callsigns: list[str],
+    params: dict,
+) -> Hotspot:
+    """Hotspot along a route: corridor clipped to the airspace, level band fl-10..fl+10, the given window."""
+    polygon = geo.corridor([(p.lat, p.lon) for p in route], half_width_nm).intersection(ctx.airspace.polygon)
+    return Hotspot(
+        id=block.id, block_id=block.id, drivers=list(drivers), polygon=polygon,
+        fl_min=fl - HOTSPOT_FL_MARGIN, fl_max=fl + HOTSPOT_FL_MARGIN,
+        t_start=max(0.0, window[0]), t_end=min(ctx.duration_s, window[1]),
+        intensity=effective_intensity(ctx.cfg, block),
+        params=params, callsigns=list(callsigns),
+    )
 
 
 def hotspot_for_point(
@@ -23,15 +78,18 @@ def hotspot_for_point(
     t_ref: np.ndarray,
     callsigns: list[str],
     params: dict,
+    fl_margin: int = HOTSPOT_FL_MARGIN,
 ) -> Hotspot:
-    """Hotspot around a point: disc, level band min(fls)-10..max(fls)+10, reference times -/+ 120 s."""
+    """Hotspot around a point: disc, level band min(fls)-fl_margin..max(fls)+fl_margin, reference times
+    -/+ the time to cross the radius (at least 120 s)."""
     lat, lon = geo.to_latlon(ctx.airspace.center, *at_xy)
+    margin_s = max(HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM * radius_nm)
     return Hotspot(
         id=block.id, block_id=block.id, drivers=list(drivers),
         polygon=geo.disc(lat, lon, radius_nm),
-        fl_min=min(fls) - HOTSPOT_FL_MARGIN, fl_max=max(fls) + HOTSPOT_FL_MARGIN,
-        t_start=max(0.0, float(np.min(t_ref)) - HOTSPOT_TIME_MARGIN_S),
-        t_end=min(ctx.duration_s, float(np.max(t_ref)) + HOTSPOT_TIME_MARGIN_S),
+        fl_min=min(fls) - fl_margin, fl_max=max(fls) + fl_margin,
+        t_start=max(0.0, float(np.min(t_ref)) - margin_s),
+        t_end=min(ctx.duration_s, float(np.max(t_ref)) + margin_s),
         intensity=effective_intensity(ctx.cfg, block),
         params=params, callsigns=list(callsigns),
     )
