@@ -13,7 +13,9 @@ from csgen.blocks.common import (
 )
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
-from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import (
+    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+)
 
 
 @register_block
@@ -23,20 +25,39 @@ class MergeConfig(BlockBase):
     out_track: float
     in_tracks: list[float] = Field(min_length=2, max_length=4)
     fl: int = 350
-    rate_per_h: float | None = None  # per inbound stream; None -> lerp(4, 20, intensity)
+    # Per inbound stream; None -> lerp(4, min(20, max_rate_per_h(n)), intensity) for n inbound streams.
+    rate_per_h: float | None = None
     mach: float = 0.78
     typecode: str = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
-    jitter_s: float = 20  # sigma of the normal jitter on each inbound aircraft's time at the fix; 0 disables
+    # Sigma of the normal jitter on each aircraft's time at the fix, clipped so neighbours in the merged
+    # flow stay at least MIN_GAP_S apart; 0 disables.
+    jitter_s: float = 20
     radius_nm: float | None = None  # None -> interaction_radius_nm(closest pair of inbound tracks)
     t_start_min: float = 0
     t_end_min: float | None = None  # None -> scenario duration
+
+
+MIN_GAP_S = 50.0  # closest planned spacing in the merged flow, about 6.5 NM at M0.78
+RATE_MIN, RATE_MAX = 4.0, 20.0  # per inbound stream, for intensity 0 and 1
+
+
+def max_rate_per_h(n_streams: int) -> float:
+    """Highest rate per inbound stream that keeps the merged flow at one aircraft per MIN_GAP_S."""
+    return 3600.0 / (n_streams * MIN_GAP_S)
 
 
 def _validate(cfg: ScenarioConfig, block: MergeConfig) -> None:
     check_timing(block, positive=("radius_nm",), rates=("rate_per_h", "jitter_s"))
     check_point(cfg, block.id, "at", block.at)
     check_fl(cfg, block.id, "fl", block.fl)
+    n = len(block.in_tracks)
+    if block.rate_per_h is not None and block.rate_per_h > max_rate_per_h(n):
+        raise ConfigError(
+            f"{block.id}.rate_per_h: {block.rate_per_h:g}/h per stream would put more than one aircraft per "
+            f"{MIN_GAP_S:g} s in the merged flow; with {n} inbound streams the maximum is "
+            f"{max_rate_per_h(n):g}/h"
+        )
 
 
 def merge_route(cfg: MergeConfig, ctx: Ctx, in_track: float):
@@ -47,15 +68,23 @@ def merge_route(cfg: MergeConfig, ctx: Ctx, in_track: float):
     return local_route(ctx.airspace, [(x, y, cfg.fl) for x, y in points], cfg.mach, None)
 
 
-def stream_ref_times(cfg: MergeConfig, ctx: Ctx, t_ref: np.ndarray, rate: float, k: int) -> np.ndarray:
-    """Times inbound stream k reaches the fix: the base times staggered by k/n of the headway, plus jitter,
-    wrapped into the active window, so the merged flow leaves interleaved rather than in formation."""
-    n = len(cfg.in_tracks)
-    t = t_ref + k * (3600.0 / rate) / n if rate > 0 else t_ref
+def stream_ref_times(cfg: MergeConfig, ctx: Ctx, base: np.ndarray, rate: float, k: int) -> np.ndarray:
+    """Times inbound stream k reaches the fix, so the merged flow leaves interleaved, never in formation.
+
+    Stream k is staggered by k/n of the headway (gap = headway / n between neighbours in the merged flow),
+    plus normal jitter clipped to +/-(gap - MIN_GAP_S)/2 so neighbours stay at least MIN_GAP_S apart.
+    Times are kept inside the active window: a slot pushed past its end is dropped, not wrapped.
+    """
+    if rate <= 0:
+        return base
+    gap = 3600.0 / rate / len(cfg.in_tracks)
+    t = base + k * gap
     if cfg.jitter_s > 0:
-        t = t + ctx.rng.normal(0.0, cfg.jitter_s, size=len(t))
+        limit = max(0.0, (gap - MIN_GAP_S) / 2.0)
+        t = t + np.clip(ctx.rng.normal(0.0, cfg.jitter_s, size=len(t)), -limit, limit)
     t0, t1 = active_window(cfg, ctx)
-    return np.sort(t0 + (t - t0) % (t1 - t0)) if t1 > t0 else t
+    t = np.maximum(t, t0)
+    return t[t < t1]
 
 
 def default_radius_nm(cfg: MergeConfig) -> float:
@@ -67,7 +96,8 @@ def default_radius_nm(cfg: MergeConfig) -> float:
 def build_merge(cfg: MergeConfig, ctx: Ctx) -> BlockOutput:
     rate = cfg.rate_per_h
     if rate is None:
-        rate = lerp(4, 20, effective_intensity(ctx.cfg, cfg))
+        rate_max = min(RATE_MAX, max_rate_per_h(len(cfg.in_tracks)))
+        rate = lerp(RATE_MIN, rate_max, effective_intensity(ctx.cfg, cfg))
     base = window_ref_times(cfg, ctx, rate)
     flights, all_ref = [], []
     for k, track in enumerate(cfg.in_tracks):

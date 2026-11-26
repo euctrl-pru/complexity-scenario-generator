@@ -62,10 +62,12 @@ def active_window(block: BlockBase, ctx: Ctx) -> tuple[float, float]:
     return t0, max(t0, t1)
 
 
-def window_ref_times(block: BlockBase, ctx: Ctx, rate_per_h: float) -> np.ndarray:
-    """Reference times at `rate_per_h` within the block's active window, with its spacing."""
+def window_ref_times(block: BlockBase, ctx: Ctx, rate_per_h: float, phase_s: float = 0.0) -> np.ndarray:
+    """Reference times at `rate_per_h` within the block's active window, with its spacing, shifted by
+    `phase_s`; a time shifted past the end of the window is dropped."""
     t0, t1 = active_window(block, ctx)
-    return t0 + ref_times(rate_per_h, t1 - t0, block.spacing, 4, ctx.rng)
+    t = t0 + ref_times(rate_per_h, t1 - t0, block.spacing, 4, ctx.rng) + phase_s
+    return t[t < t1]
 
 
 def corridor_hotspot(

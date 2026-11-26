@@ -4,10 +4,15 @@ intensity: 0.5
 evidence: n_vertical
 airspace: {}
 options: {}
+# Three arrival streams descend FL390 -> FL290 through FL340 at the fix [0, 0]; one departure stream
+# climbs FL290 -> FL390 on the reciprocal of the middle arrival track, 10 NM to the side so that it never
+# meets that arrival stream head-on at FL390 or FL290 (levels the two streams swap).
+# phase_s 0/40/80/120 interleaves the four streams at the fix instead of bringing one aircraft of each
+# there at the same instant; neighbours stay >= 30 s apart up to full intensity (headway 150 s).
 # radius_nm 30: level changes start or end 17 NM from the fix (50 FL at 300 ft/NM); a mover that has
 # started its change interacts with the level one in trail behind it up to ~27 NM from the fix.
 blocks:
-  - {type: vertical, id: arr_nw, at: [0, 0], cruise_track: 120, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 120, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, main: true}
-  - {type: vertical, id: arr_w, at: [0, 0], cruise_track: 90, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 90, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, main: true}
-  - {type: vertical, id: arr_sw, at: [0, 0], cruise_track: 60, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 60, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, main: true}
-  - {type: vertical, id: dep, at: [0, 0], cruise_track: 270, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 270, from_fl: 290, to_fl: 390, typecode: B38M, radius_nm: 30, main: true}
+  - {type: vertical, id: arr_nw, at: [0, 0], cruise_track: 120, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 120, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, phase_s: 0, main: true}
+  - {type: vertical, id: arr_w, at: [0, 0], cruise_track: 90, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 90, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, phase_s: 40, main: true}
+  - {type: vertical, id: arr_sw, at: [0, 0], cruise_track: 60, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 60, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 30, phase_s: 80, main: true}
+  - {type: vertical, id: dep, at: [0, -10], cruise_track: 270, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 270, from_fl: 290, to_fl: 390, typecode: B38M, radius_nm: 30, phase_s: 120, main: true}

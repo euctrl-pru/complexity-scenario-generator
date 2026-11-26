@@ -82,6 +82,13 @@ def test_no_evidence_outside_hotspots(name, intensity):
     assert _count(out, PRESETS[name]) == 0, out.head(10).to_string()
 
 
+@pytest.mark.parametrize("name", PRESETS)
+@pytest.mark.parametrize("intensity", [LOW, HIGH])
+def test_no_loss_of_separation_outside_hotspots(name, intensity):
+    out = _outside_in_airspace(run_preset(name, intensity=intensity))
+    assert out["los"].sum() == 0, out[out["los"]].head(10).to_string()
+
+
 @pytest.mark.parametrize("intensity", [LOW, HIGH])
 def test_speed_mix_has_no_horizontal_interactions_in_its_corridor(intensity):
     run = run_preset("speed_mix", intensity=intensity)

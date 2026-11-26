@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
+from pydantic import Field
 
 from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_times
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, straight_route
@@ -31,6 +32,7 @@ class VerticalConfig(BlockBase):
     typecode: str = "B38M"  # holds FL390 in minisky; the A320 tops out near FL363
     spacing: Literal["even", "poisson", "bunched"] = "even"
     radius_nm: float = 20
+    phase_s: float = Field(0, ge=0)  # shifts all reference times, e.g. to interleave blocks at one point
     t_start_min: float = 0
     t_end_min: float | None = None  # None -> scenario duration
 
@@ -83,8 +85,8 @@ def build_vertical(cfg: VerticalConfig, ctx: Ctx) -> BlockOutput:
     mover_rate = cfg.mover_rate_per_h
     if mover_rate is None:
         mover_rate = lerp(2, 24, effective_intensity(ctx.cfg, cfg))
-    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h)
-    mover_ref = window_ref_times(cfg, ctx, mover_rate)
+    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h, cfg.phase_s)
+    mover_ref = window_ref_times(cfg, ctx, mover_rate, cfg.phase_s)
     # Share the reference times: the sparser stream reuses a spread subset of the denser stream's times,
     # so each aircraft of the sparser stream meets one of the other at `at`.
     if 0 < len(mover_ref) <= len(cruise_ref):
@@ -102,7 +104,7 @@ def build_vertical(cfg: VerticalConfig, ctx: Ctx) -> BlockOutput:
     params = {
         "at": list(cfg.at), "cruise_track": cfg.cruise_track, "cruise_fl": cfg.cruise_fl,
         "cruise_rate_per_h": cfg.cruise_rate_per_h, "mover_track": cfg.mover_track, "from_fl": cfg.from_fl,
-        "to_fl": cfg.to_fl, "mover_rate_per_h": mover_rate, "spacing": cfg.spacing,
+        "to_fl": cfg.to_fl, "mover_rate_per_h": mover_rate, "spacing": cfg.spacing, "phase_s": cfg.phase_s,
     }
     hotspot = hotspot_for_point(
         cfg, ctx, ["vertical"], cfg.at, cfg.radius_nm, [cfg.from_fl, cfg.to_fl],

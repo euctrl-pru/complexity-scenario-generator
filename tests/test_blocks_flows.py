@@ -114,6 +114,48 @@ def test_merged_aircraft_are_interleaved_on_the_exit_leg(rate):
                 assert geo.distance_nm(past[i][0], past[i][1], past[j][0], past[j][1]) > 1.0
 
 
+def _exit_leg_min_separation_nm(plan, step=30.0):
+    """Closest planned distance between two merged aircraft on the exit leg inside the airspace."""
+    best = np.inf
+    for t in np.arange(0, plan.duration_s, step):
+        past = []
+        for f in plan.flights:
+            p = timing.position_at(f, t)
+            if p is None or not _inside_airspace(plan, p[0], p[1]):
+                continue
+            if geo.to_local(CENTER, p[0], p[1])[0] > AT[0] + 1:  # past the fix, on out_track 90
+                past.append(p)
+        for i in range(len(past)):
+            for j in range(i + 1, len(past)):
+                best = min(best, geo.distance_nm(past[i][0], past[i][1], past[j][0], past[j][1]))
+    return best
+
+
+@pytest.mark.parametrize("in_tracks", [[45, 90, 135], [30, 60, 120, 150]])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_merged_flow_keeps_5nm_with_default_jitter_at_full_intensity(in_tracks, seed):
+    cfg = load_config({"name": "t", "seed": seed, "duration_min": 120, "airspace": {}, "options": {},
+                       "blocks": [merge(in_tracks=in_tracks, intensity=1.0, t_end_min=117)]})
+    plan = compose(cfg)
+    assert _exit_leg_min_separation_nm(plan, step=60.0) > 5.0
+
+
+def test_merge_rate_is_capped_by_the_merged_flow():
+    four = [30, 60, 120, 150]
+    plan = plan_for(merge(in_tracks=four), intensity=1.0)
+    assert plan.hotspots[0].params["rate_per_h"] == pytest.approx(18)  # 3600 / (4 * 50 s), below lerp's 20
+    assert len(plan_for(merge(in_tracks=four, rate_per_h=18)).flights) > 0
+    with pytest.raises(ConfigError, match=r"^merge\.rate_per_h: .*maximum is 18/h"):
+        compose(cfg_for(merge(in_tracks=four, rate_per_h=19)))
+
+
+def test_merge_times_stay_inside_the_window_without_wrapping():
+    plan = plan_for(merge(rate_per_h=7, jitter_s=0, t_start_min=10, t_end_min=50))
+    times = sorted(pass_time(f) for f in plan.flights)
+    assert times[0] >= 600 - 5 and times[-1] < 3000 + 5
+    assert min(np.diff(times)) > 3600 / 7 / 3 - 10  # evenly interleaved, no wrapped slot near the start
+
+
 def test_merge_jitter_moves_times_but_stays_in_the_window():
     plan = plan_for(merge(rate_per_h=6, jitter_s=20, t_start_min=10, t_end_min=70))
     still = plan_for(merge(rate_per_h=6, jitter_s=0, t_start_min=10, t_end_min=70))
@@ -253,6 +295,16 @@ def test_line_hotspots_are_corridors_clipped_to_the_airspace(block, driver):
         assert h.polygon.contains(Point(plon, plat)) is inside
     # whole active window
     assert h.t_start == 0.0 and h.t_end == plan.duration_s
+
+
+def test_vertical_phase_shifts_reference_times():
+    base = plan_for(vertical(mover_rate_per_h=6))
+    shifted = plan_for(vertical(mover_rate_per_h=6, phase_s=100))
+    a = sorted(f.t_entry for f in base.flights if f.t_entry > 0)
+    b = sorted(f.t_entry for f in shifted.flights if f.t_entry > 100)
+    assert np.allclose(np.array(b[:5]) - np.array(a[:5]), 100)
+    with pytest.raises(ConfigError, match=r"^vert\.phase_s: "):
+        compose(cfg_for(vertical(phase_s=-1)))
 
 
 def test_vertical_hotspot_spans_the_movers_levels():
