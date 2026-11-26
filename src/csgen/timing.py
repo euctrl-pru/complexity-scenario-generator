@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 from openap import aero
 
-from csgen.geo import bearing_deg, destination, distance_nm
+from csgen.geo import EARTH_RADIUS_NM, bearing_deg, destination, distance_nm
 from csgen.model import Flight, RoutePoint, Wind
 
 # minisky's VNAV climbs and descends along a fixed path of 3000 ft per 10 NM, so the vertical speed is
@@ -101,6 +102,37 @@ def leg_times(flight: Flight, wind: Wind | None = None) -> list[float]:
 
 def t_end(flight: Flight, wind: Wind | None = None) -> float:
     return leg_times(flight, wind)[-1]
+
+
+def positions_at(flight: Flight, ts: np.ndarray, wind: Wind | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(lat, lon) arrays at times `ts` within [t_entry, t_end]: `position_at` for many times at once,
+    with the leg times computed once."""
+    route = flight.route
+    ts = np.asarray(ts, dtype=float)
+    if len(route) < 2:
+        return np.full(len(ts), route[0].lat), np.full(len(ts), route[0].lon)
+    times = np.asarray(leg_times(flight, wind))
+    n_legs = len(route) - 1
+    leg = np.minimum(np.searchsorted(times[1:], ts, side="left"), n_legs - 1)  # first leg ending at or after t
+    start, end = times[leg], times[leg + 1]
+    span = end - start
+    dt = np.clip(ts - start, 0.0, span)
+    frac = np.where(span > 0, dt / np.where(span > 0, span, 1.0), 1.0)
+    a_lat = np.array([p.lat for p in route[:-1]])[leg]
+    a_lon = np.array([p.lon for p in route[:-1]])[leg]
+    brg = np.array([bearing_deg(a.lat, a.lon, b.lat, b.lon) for a, b in zip(route, route[1:])])[leg]
+    dist = np.array([_flown_nm(route, i) for i in range(n_legs)])[leg] * frac
+    return _destinations(a_lat, a_lon, brg, dist)
+
+
+def _destinations(lat, lon, bearing, dist_nm) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorised `geo.destination`."""
+    p1, lam1 = np.radians(lat), np.radians(lon)
+    th = np.radians(bearing)
+    d = dist_nm / EARTH_RADIUS_NM
+    p2 = np.arcsin(np.sin(p1) * np.cos(d) + np.cos(p1) * np.sin(d) * np.cos(th))
+    lam2 = lam1 + np.arctan2(np.sin(th) * np.sin(d) * np.cos(p1), np.cos(d) - np.sin(p1) * np.sin(p2))
+    return np.degrees(p2), (np.degrees(lam2) + 540.0) % 360.0 - 180.0
 
 
 def position_at(flight: Flight, t: float, wind: Wind | None = None) -> tuple[float, float, float] | None:

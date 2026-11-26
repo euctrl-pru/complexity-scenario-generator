@@ -9,7 +9,7 @@ import pandas as pd
 import shapely
 
 from csgen.model import Flight, Hotspot, Plan
-from csgen.timing import leg_times, position_at
+from csgen.timing import leg_times, positions_at, t_end
 
 DRIFT_LIMIT_S = 120.0
 PASS_TOL_NM = 2.0  # a later pass of the hotspot centre this close to the closest approach counts as a pass
@@ -32,11 +32,11 @@ PLAN_SAMPLE_S = 5.0
 def _planned_pass_time(flight: Flight, lat0: float, lon0: float, wind) -> float:
     """Time the planning estimate first passes closest to (lat0, lon0): the planned position sampled every
     PLAN_SAMPLE_S, with the same first-pass rule as the simulated trajectory (`_first_pass_time`)."""
-    times = leg_times(flight, wind)
-    ts = np.append(np.arange(times[0], times[-1], PLAN_SAMPLE_S), times[-1])
-    pos = np.array([position_at(flight, t, wind)[:2] for t in ts])
+    t0, t1 = flight.t_entry, t_end(flight, wind)
+    ts = np.append(np.arange(t0, t1, PLAN_SAMPLE_S), t1)
+    lat, lon = positions_at(flight, ts, wind)
     kx = math.cos(math.radians(lat0))
-    return _first_pass_time(ts, np.hypot((pos[:, 1] - lon0) * kx, pos[:, 0] - lat0))
+    return _first_pass_time(ts, np.hypot((lon - lon0) * kx, lat - lat0))
 
 
 def _visited(h: Hotspot, traj: pd.DataFrame, t: np.ndarray) -> bool:

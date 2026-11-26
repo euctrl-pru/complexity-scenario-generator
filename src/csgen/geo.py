@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import shapely
 from shapely.geometry import Polygon
 
 NM_PER_DEG_LAT = 60.0
@@ -66,26 +67,49 @@ def disc(lat: float, lon: float, radius_nm: float, n: int = 48) -> Polygon:
     return Polygon(pts)
 
 
+MITRE_LIMIT = 3.0  # the outer corner of a turn reaches at most this many half-widths from the vertex
+
+
+def _strip(a: tuple[float, float], b: tuple[float, float], half_width_nm: float) -> Polygon:
+    """Rectangle of half-width `half_width_nm` around the segment a -> b ((lat, lon) points)."""
+    at_a = bearing_deg(*a, *b)
+    at_b = (bearing_deg(*b, *a) + 180.0) % 360.0  # the track on arrival at b
+    corners = [
+        destination(*a, at_a - 90.0, half_width_nm), destination(*b, at_b - 90.0, half_width_nm),
+        destination(*b, at_b + 90.0, half_width_nm), destination(*a, at_a + 90.0, half_width_nm),
+    ]
+    return Polygon([(lon, lat) for lat, lon in corners])
+
+
 def corridor(points: list[tuple[float, float]], half_width_nm: float) -> Polygon:
-    """Polygon of half-width `half_width_nm` around a polyline of (lat, lon) points."""
+    """Polygon of half-width `half_width_nm` around a polyline of (lat, lon) points.
+
+    The union of one rectangle per segment and, on the outside of each turn, a mitred corner whose point
+    lies half_width / cos(turn / 2) from the vertex (at most MITRE_LIMIT half-widths), so the corridor keeps
+    its half-width through turns and is always a valid polygon.
+    """
     if len(points) < 2:
         raise ValueError("corridor needs at least two points")
-    left: list[tuple[float, float]] = []
-    right: list[tuple[float, float]] = []
-    n = len(points)
-    for i, (lat, lon) in enumerate(points):
-        if i == 0:
-            b = bearing_deg(*points[0], *points[1])
-        elif i == n - 1:
-            b = bearing_deg(*points[-2], *points[-1])
-        else:
-            # bisector of the incoming and outgoing bearings
-            b_in = bearing_deg(*points[i - 1], lat, lon)
-            b_out = bearing_deg(lat, lon, *points[i + 1])
-            diff = (b_out - b_in + 180.0) % 360.0 - 180.0
-            b = (b_in + diff / 2.0) % 360.0
-        llat, llon = destination(lat, lon, b - 90.0, half_width_nm)
-        rlat, rlon = destination(lat, lon, b + 90.0, half_width_nm)
-        left.append((llon, llat))
-        right.append((rlon, rlat))
-    return Polygon(left + right[::-1])
+    points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
+    if len(points) < 2:
+        raise ValueError("corridor needs at least two distinct points")
+    pieces = [_strip(a, b, half_width_nm) for a, b in zip(points, points[1:])]
+    for prev, (lat, lon), nxt in zip(points, points[1:], points[2:]):
+        b_in = (bearing_deg(lat, lon, *prev) + 180.0) % 360.0  # the track on arrival
+        b_out = bearing_deg(lat, lon, *nxt)
+        turn = (b_out - b_in + 180.0) % 360.0 - 180.0
+        if abs(turn) < 1e-6:
+            continue
+        outer = -90.0 if turn > 0 else 90.0  # a right turn's outside is on the left
+        bisector = b_in + turn / 2.0
+        reach = half_width_nm * min(1.0 / max(math.cos(math.radians(turn / 2.0)), 1e-9), MITRE_LIMIT)
+        corner = [
+            destination(lat, lon, b_in + outer, half_width_nm),
+            destination(lat, lon, bisector + outer, reach),
+            destination(lat, lon, b_out + outer, half_width_nm),
+        ]
+        # The corner's base reaches a little into the turn's inside, where both strips are, so it overlaps them
+        # instead of only sharing an edge (which rounding can leave as a gap).
+        base = destination(lat, lon, bisector - outer, 0.5 * half_width_nm)
+        pieces.append(Polygon([(plon, plat) for plat, plon in [base] + corner]))
+    return shapely.union_all(pieces)

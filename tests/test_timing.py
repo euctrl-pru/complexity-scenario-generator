@@ -93,3 +93,19 @@ def test_fly_turn_point_shortens_the_path_by_the_cut_corner():
     gs = groundspeed_kt(310, None, 230)
     flown_nm = 40 - 2.0 * (2 - math.pi / 2)  # two 2 NM tangents replaced by a quarter circle
     assert t_end(f) - 100.0 == pytest.approx(flown_nm / gs * 3600, rel=1e-3)
+
+
+def test_positions_at_matches_position_at_on_every_leg():
+    import numpy as np
+
+    from csgen.timing import positions_at
+
+    route = [pt(-120, 0, 350, 0.78), pt(0, 0), pt(30, 40, 370), RoutePoint(*geo.to_latlon(CENTER, 60, 40), 370,
+             turn_radius_nm=8), pt(100, -20)]
+    f = flight(route)
+    times = leg_times(f, Wind(250, 40))
+    ts = np.concatenate([np.linspace(times[0], times[-1], 200), times])
+    lat, lon = positions_at(f, ts, Wind(250, 40))
+    for t, a, b in zip(ts, lat, lon):
+        ref = position_at(f, float(t), Wind(250, 40))
+        assert (a, b) == pytest.approx(ref[:2], abs=1e-9)

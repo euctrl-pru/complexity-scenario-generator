@@ -261,14 +261,19 @@ def rasterise(hotspots: list[Hotspot], grid: Grid) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)[RASTER_COLUMNS]
 
 
-def count_variability(gm: pd.DataFrame) -> pd.DataFrame:
-    """Coefficient of variation of count over time bins 0..max(it), zeros included, per cell."""
+def count_variability(gm: pd.DataFrame, n_bins: int | None = None) -> pd.DataFrame:
+    """Coefficient of variation of count over time bins, zeros included, per cell.
+
+    The bins are 0..n_bins-1 (pass `grid.shape[3]` to count empty bins at the end of the run), or
+    0..max(it) of the data when `n_bins` is None.
+    """
     cols = ["ix", "iy", "iz", "count_cv"]
     if gm.empty:
         out = pd.DataFrame({c: pd.Series([], dtype=np.int64) for c in cols[:3]})
         out["count_cv"] = pd.Series([], dtype=float)
         return out
-    n_bins = int(gm["it"].max()) + 1
+    if n_bins is None:
+        n_bins = int(gm["it"].max()) + 1
     g = gm.assign(sq=gm["count"].astype(float) ** 2).groupby(["ix", "iy", "iz"])
     mean = g["count"].sum() / n_bins
     var = (g["sq"].sum() / n_bins - mean ** 2).clip(lower=0)

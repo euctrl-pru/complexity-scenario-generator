@@ -205,6 +205,14 @@ def test_count_variability_higher_for_bursty_counts():
     assert cv[(1, 0, 0)] == pytest.approx(np.sqrt(3))  # [20, 0, 0, 0]
 
 
+def test_count_variability_counts_trailing_empty_bins_when_n_bins_is_given():
+    rows = [dict(ix=0, iy=0, iz=0, it=it, count=5) for it in range(4)]
+    gm = pd.DataFrame(rows)
+    assert count_variability(gm)["count_cv"].iloc[0] == pytest.approx(0.0)  # bins 0..3 from the data
+    cv = count_variability(gm, n_bins=8)["count_cv"].iloc[0]  # [5, 5, 5, 5, 0, 0, 0, 0]
+    assert cv == pytest.approx(1.0)
+
+
 def test_cell_larger_than_airspace_gives_single_cell():
     g = make_grid(cell_nm=500)
     assert g.shape[:2] == (1, 1)
