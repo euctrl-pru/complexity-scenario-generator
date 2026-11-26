@@ -32,8 +32,5 @@ csgen = "csgen.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/csgen"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"src/csgen/presets" = "csgen/presets"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
