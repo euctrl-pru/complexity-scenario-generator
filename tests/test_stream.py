@@ -42,9 +42,9 @@ def test_even_spacing_count_and_gaps():
     assert len(t) == 24 and np.allclose(np.diff(t), 300)
 
 
-def test_offset_shifts_times():
+def test_offset_is_a_wrapped_phase_shift():
     t = ref_times(12, 7200, "even", 4, np.random.default_rng(0), offset_s=500)
-    assert t[0] == 500
+    assert len(t) == 24 and t[0] == 200 and t[-1] == 7100 and np.all(np.diff(t) == 300)
 
 
 def test_bunched_has_same_count_as_even_and_bursts():
@@ -65,13 +65,25 @@ def test_zero_rate_gives_no_times():
 
 def test_aircraft_pass_through_point_at_ref_time():
     ctx = make_ctx()
-    cfg = stream_cfg()
     off = entry_offset_s(straight_route(AS, (0, 0), 90, 350, 0.78, None))
-    flights = make_stream(cfg, ctx)
+    flights = make_stream(stream_cfg(), ctx)
     assert len(flights) == 24
-    f = flights[3]
-    assert f.t_entry == pytest.approx(900.0)
-    lat, lon, _ = timing.position_at(f, 900.0 + off)
+    f = flights[5]  # t_ref = 1500 > offset (~960 s), so a normal entry
+    assert f.t_entry == pytest.approx(1500.0 - off)
+    lat, lon, _ = timing.position_at(f, 1500.0)
+    assert geo.distance_nm(lat, lon, *geo.to_latlon(AS.center, 0, 0)) < 1.0
+
+
+def test_negative_planned_entry_is_warm_started_on_the_route():
+    ctx = make_ctx()
+    flights = make_stream(stream_cfg(), ctx)
+    f = flights[1]  # t_ref = 300 < offset
+    assert f.t_entry == 0.0
+    x, y = geo.to_local(AS.center, f.route[0].lat, f.route[0].lon)
+    assert -120 < x < 0 and y == pytest.approx(0, abs=1.0)
+    assert f.route[0].fl == 350 and f.route[0].mach == 0.78
+    assert len(f.route) == 3  # warm start point, through point, exit
+    lat, lon, _ = timing.position_at(f, 300.0)
     assert geo.distance_nm(lat, lon, *geo.to_latlon(AS.center, 0, 0)) < 1.0
 
 
@@ -80,12 +92,15 @@ def test_entry_offset_is_about_half_the_route():
     assert entry_offset_s(r) == pytest.approx(120 / 450 * 3600, rel=0.03)
 
 
-def test_t_ref_given_drops_flights_with_negative_entry():
+def test_given_t_ref_keeps_one_flight_per_time_in_order():
     ctx = make_ctx()
-    off = entry_offset_s(straight_route(AS, (0, 0), 90, 350, 0.78, None))
-    t_ref = np.array([off - 10, off + 100, off + 400])
+    t_ref = np.array([10.0, 2000.0, 3000.0])
     flights = make_stream(stream_cfg(), ctx, t_ref=t_ref)
-    assert [f.t_entry for f in flights] == pytest.approx([100.0, 400.0])
+    assert len(flights) == 3
+    assert flights[0].t_entry == 0.0 and flights[1].t_entry > 0
+    for f, t in zip(flights, t_ref):
+        lat, lon, _ = timing.position_at(f, t)
+        assert geo.distance_nm(lat, lon, *geo.to_latlon(AS.center, 0, 0)) < 1.0
 
 
 def test_default_rate_from_intensity():

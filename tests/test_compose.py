@@ -82,7 +82,8 @@ def test_stream_emits_no_hotspot_by_default_and_density_label_on_request():
     # 5 NM corridor along a 200 NM crossing: about 200 x 10 NM (half-width 5)
     nm2 = h.polygon.area * 60 * 60 * 0.6428
     assert nm2 == pytest.approx(2000, rel=0.1)
-    assert h.t_end > h.t_start
+    assert 0 <= h.t_start < h.t_end <= plan.duration_s
+    assert (h.t_start, h.t_end) == (0.0, 6900.0)
 
 
 def test_zero_rate_gives_empty_plan():

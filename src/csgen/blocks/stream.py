@@ -13,7 +13,7 @@ from csgen import geo
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
 from csgen.model import Airspace, Flight, Hotspot, RoutePoint, Wind
-from csgen.timing import route_times
+from csgen.timing import leg_times, position_at, route_times
 
 CORRIDOR_HALF_WIDTH_NM = 5.0
 BURST_GAP_S = 60.0
@@ -62,7 +62,10 @@ def entry_offset_s(route: list[RoutePoint], wind: Wind | None = None) -> float:
 def ref_times(
     rate_per_h: float, duration_s: float, spacing: str, burst: int, rng: np.random.Generator, offset_s: float = 0.0
 ) -> np.ndarray:
-    """Sorted times at which aircraft pass the through point: in [0, duration_s), then shifted by offset_s."""
+    """Sorted times at which aircraft pass the through point, all within [0, duration_s).
+
+    `offset_s` is a phase offset: the pattern is shifted and wrapped around the duration.
+    """
     n = int(round(rate_per_h * duration_s / 3600.0))
     if n <= 0 or rate_per_h <= 0:
         return np.zeros(0)
@@ -81,31 +84,42 @@ def ref_times(
         t = np.sort(t[(t >= 0) & (t < duration_s)])
     else:
         raise ValueError(f"unknown spacing {spacing!r}")
-    return t + offset_s
+    return np.sort((t + offset_s) % duration_s) if offset_s else t
+
+
+def default_ref_times(cfg: StreamConfig, ctx: Ctx) -> np.ndarray:
+    rate = cfg.rate_per_h
+    if rate is None:
+        rate = lerp(4, 30, effective_intensity(ctx.cfg, cfg))
+    return ref_times(rate, ctx.duration_s, cfg.spacing, cfg.burst, ctx.rng)
 
 
 def make_stream(cfg: StreamConfig, ctx: Ctx, t_ref: np.ndarray | None = None) -> list[Flight]:
-    """Flights whose i-th aircraft passes the through point at t_ref[i].
+    """One flight per reference time; flight i passes the through point at t_ref[i].
 
-    Without `t_ref`, passing times are `ref_times(...)` shifted by the entry offset, so entries
-    span [0, duration). Flights with t_entry < 0 are dropped, which shifts indices; callers that
-    must keep several streams aligned should pre-filter `t_ref` using `entry_offset_s`.
+    t_entry = t_ref - entry offset. A flight whose planned entry is before t=0 starts at t=0 at its
+    estimated position on the route (warm start), so indices stay aligned across streams sharing
+    `t_ref`. Only a flight already past its last route point at t=0 is dropped.
     """
     route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt)
     offset = entry_offset_s(route, ctx.wind)
     if t_ref is None:
-        rate = cfg.rate_per_h
-        if rate is None:
-            rate = lerp(4, 30, effective_intensity(ctx.cfg, cfg))
-        t_ref = ref_times(rate, ctx.duration_s, cfg.spacing, cfg.burst, ctx.rng, offset_s=offset)
+        t_ref = default_ref_times(cfg, ctx)
     flights = []
     for ref in t_ref:
         t_entry = float(ref) - offset
-        if t_entry < -1e-6:
-            continue
-        flights.append(
-            Flight(ctx.callsign(cfg.id), cfg.typecode, max(t_entry, 0.0), [replace(p) for p in route], cfg.id)
-        )
+        pts = [replace(p) for p in route]
+        if t_entry < 0:
+            planned = Flight("", cfg.typecode, t_entry, pts, cfg.id)
+            pos = position_at(planned, 0.0, ctx.wind)
+            if pos is None:
+                continue
+            times = leg_times(planned, ctx.wind)
+            ahead = [p for p, t in zip(pts, times) if t > 0]
+            lat, lon, fl = pos
+            pts = [RoutePoint(lat, lon, round(fl), cfg.mach, cfg.cas_kt)] + ahead
+            t_entry = 0.0
+        flights.append(Flight(ctx.callsign(cfg.id), cfg.typecode, t_entry, pts, cfg.id))
     return flights
 
 
@@ -116,16 +130,16 @@ def _validate(cfg: ScenarioConfig, block: StreamConfig) -> None:
 
 @register("stream", validate=_validate)
 def build_stream(cfg: StreamConfig, ctx: Ctx) -> BlockOutput:
-    flights = make_stream(cfg, ctx)
+    t_ref = default_ref_times(cfg, ctx)
+    flights = make_stream(cfg, ctx, t_ref)
     if not (cfg.label_density and flights):
         return BlockOutput(flights, [])
     route = straight_route(ctx.airspace, cfg.through, cfg.track, cfg.fl, cfg.mach, cfg.cas_kt)
-    offset = entry_offset_s(route, ctx.wind)
     polygon = geo.corridor([(p.lat, p.lon) for p in route], CORRIDOR_HALF_WIDTH_NM).intersection(ctx.airspace.polygon)
     hotspot = Hotspot(
         id=f"{cfg.id}:density", block_id=cfg.id, drivers=["density"], polygon=polygon,
         fl_min=cfg.fl - 10, fl_max=cfg.fl + 10,
-        t_start=flights[0].t_entry + offset, t_end=flights[-1].t_entry + offset,
+        t_start=float(t_ref[0]), t_end=float(t_ref[-1]),
         intensity=effective_intensity(ctx.cfg, cfg),
         params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": cfg.spacing},
         callsigns=[f.callsign for f in flights],
