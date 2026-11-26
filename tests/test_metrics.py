@@ -1,0 +1,110 @@
+import numpy as np
+import pandas as pd
+
+from csgen.metrics import INTERACTION_COLUMNS, interactions, phase
+
+T0 = pd.Timestamp("2026-01-01", tz="UTC")
+NM_DEG = 1 / 60.0
+
+
+def ac(cs, t_s, east_nm=0.0, alt=35000.0, gs=440.0, trk=90.0, vr=0.0):
+    return {"timestamp": T0 + pd.Timedelta(seconds=t_s), "callsign": cs,
+            "latitude": 50.0, "longitude": 4.0 + east_nm * NM_DEG / np.cos(np.radians(50.0)),
+            "altitude": alt, "groundspeed": gs, "track": trk, "vertical_rate": vr}
+
+
+def pair(a=None, b=None, times=(0, 30, 60), sep=10.0):
+    a, b = a or {}, b or {}
+    rows = []
+    for t in times:
+        rows.append(ac("AAA", t, 0.0, **a))
+        rows.append(ac("BBB", t, sep, **b))
+    return pd.DataFrame(rows)
+
+
+def flags(df):
+    r = df.iloc[0]
+    return bool(r.horizontal), bool(r.vertical), bool(r.speed)
+
+
+def test_pair_within_box_is_reported_once_per_step():
+    out = interactions(pair())
+    assert len(out) == 3
+    assert list(out.columns) == INTERACTION_COLUMNS
+    assert out["h_sep_nm"].iloc[0] == np.float64(out["h_sep_nm"].iloc[0])
+    assert abs(out["h_sep_nm"].iloc[0] - 10.0) < 0.1
+
+
+def test_step_subsamples_timestamps():
+    df = pair(times=range(0, 65, 5))
+    assert len(interactions(df, step_s=30)) == 3
+    assert len(interactions(df, step_s=5)) == 13
+
+
+def test_pair_outside_horizontal_or_vertical_box_ignored():
+    assert len(interactions(pair(sep=25.0))) == 0
+    assert len(interactions(pair(b={"alt": 39000.0}))) == 0
+
+
+def test_classification():
+    assert flags(interactions(pair(a={"trk": 90}, b={"trk": 180}))) == (True, False, False)
+    assert flags(interactions(pair(b={"vr": 1500}))) == (False, True, False)
+    assert flags(interactions(pair(a={"gs": 440}, b={"gs": 480}))) == (False, False, True)
+    out = interactions(pair(a={"gs": 440}, b={"gs": 460}))
+    assert len(out) == 3 and flags(out) == (False, False, False)
+
+
+def test_track_difference_wraps():
+    out = interactions(pair(a={"trk": 350}, b={"trk": 10}))
+    assert out["track_diff"].iloc[0] == 20 and not out["horizontal"].iloc[0]
+    out = interactions(pair(a={"trk": 350}, b={"trk": 15}))
+    assert out["track_diff"].iloc[0] == 25 and out["horizontal"].iloc[0]
+
+
+def test_closure_sign():
+    # A is west of B (B is 10 NM east)
+    closing = interactions(pair(a={"trk": 90}, b={"trk": 270}))
+    assert closing["closure_kt"].iloc[0] > 0
+    diverging = interactions(pair(a={"trk": 270}, b={"trk": 90}))
+    assert diverging["closure_kt"].iloc[0] < 0
+    assert abs(closing["closure_kt"].iloc[0] - 880) < 1
+
+
+def test_conflict_flags_joined():
+    conf = pd.DataFrame({"timestamp": [T0 + pd.Timedelta(seconds=30)],
+                         "callsign_a": ["AAA"], "callsign_b": ["BBB"], "kind": ["los"]})
+    out = interactions(pair(), conf)
+    assert out["los"].tolist() == [False, True, False]
+    assert not out["conflict"].any()
+    for c in (None, conf.iloc[0:0]):
+        o = interactions(pair(), c)
+        assert not o["los"].any() and not o["conflict"].any()
+
+
+def test_pair_order_is_canonical():
+    df = pair().replace({"AAA": "ZZZ"})
+    out = interactions(df)
+    assert (out["callsign_a"] < out["callsign_b"]).all()
+    assert out["callsign_a"].iloc[0] == "BBB"
+
+
+def test_empty_and_single_aircraft_input():
+    single = pair().query("callsign == 'AAA'")
+    for df in (single, pair().iloc[0:0]):
+        out = interactions(df)
+        assert list(out.columns) == INTERACTION_COLUMNS and len(out) == 0
+        assert str(out["timestamp"].dtype) == str(df["timestamp"].dtype)
+        for c in ("horizontal", "vertical", "speed", "conflict", "los"):
+            assert out[c].dtype == bool
+
+
+def test_output_dtypes_with_rows():
+    out = interactions(pair())
+    for c in ("horizontal", "vertical", "speed", "conflict", "los"):
+        assert out[c].dtype == bool
+    assert out["timestamp"].dt.tz is not None
+
+
+def test_phase():
+    p = phase(pd.Series([600.0, 500.0, 0.0, -500.0, -700.0]))
+    assert p.tolist() == ["climb", "level", "level", "level", "descent"]
