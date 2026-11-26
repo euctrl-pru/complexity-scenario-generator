@@ -42,6 +42,12 @@ def test_unknown_block_type_is_config_error():
         load_config(base([{"type": "nope", "id": "b"}]))
 
 
+@pytest.mark.parametrize("type_value", [["crossing"], {"a": 1}, None, 3])
+def test_non_string_block_type_is_config_error(type_value):
+    with pytest.raises(ConfigError, match=r"^b\.type: "):
+        load_config(base([{"type": type_value, "id": "b"}]))
+
+
 def test_unknown_field_is_config_error():
     with pytest.raises(ConfigError, match=r"^b1\.bogus: "):
         load_config(base([{"type": "dummy", "id": "b1", "bogus": 1}]))

@@ -77,7 +77,7 @@ def _build_block(raw: Any) -> BlockBase:
 
     block_id = raw.get("id", "<unnamed>")
     type_name = raw.get("type")
-    model = _REGISTRY.get(type_name)
+    model = _REGISTRY.get(type_name) if isinstance(type_name, str) else None
     if model is None:
         known = ", ".join(sorted(_REGISTRY)) or "none registered"
         raise ConfigError(f"{block_id}.type: unknown block type {type_name!r} (known: {known})")
