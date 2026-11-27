@@ -263,6 +263,7 @@ dependencies = [
 
 [package.optional-dependencies]
 app = [
+    { name = "altair" },
     { name = "pydeck" },
     { name = "streamlit" },
 ]
@@ -274,17 +275,18 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "altair", marker = "extra == 'app'", specifier = "==6.3.0" },
     { name = "minisky", specifier = "==0.0.2" },
     { name = "numpy" },
     { name = "openap", specifier = ">=2.4" },
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "pydantic", specifier = ">=2" },
-    { name = "pydeck", marker = "extra == 'app'" },
+    { name = "pydeck", marker = "extra == 'app'", specifier = "==0.9.3" },
     { name = "pyyaml" },
     { name = "scipy" },
     { name = "shapely", specifier = ">=2" },
-    { name = "streamlit", marker = "extra == 'app'" },
+    { name = "streamlit", marker = "extra == 'app'", specifier = "==1.67.0" },
 ]
 provides-extras = ["app"]
 
