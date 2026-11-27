@@ -418,10 +418,11 @@ Rulings made while building that change the text above. Where they differ, these
 describes the tool as built.
 
 - **Hosted cap** confirmed at 250 simultaneous aircraft and 3 h (the Streamlit section's 300 is
-  superseded). Measured: a cap-sized free-route run generates in about 27 s, peaks at about 600 MB and
-  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at 595–620 MB. The cap is on
-  only with `CSGEN_HOSTED=1`. Hosted, one generation runs at a time across sessions, and runs are kept in
-  memory for 30 minutes (at most 2 runs).
+  superseded). Measured: a cap-sized free-route run generates in about 26 s, peaks at about 570 MB and
+  zips to 13 MB; a cap-sized run of streams plus the app's map data peaks at about 610 MB. The cap is on
+  only with `CSGEN_HOSTED=1`, and the app's readout says which mode it runs in. Hosted, one generation
+  runs at a time across sessions (composing included), runs are kept in memory for 30 minutes (at most 2
+  runs), and the cache is emptied down to one run before another is simulated.
 - **Labels cover the airspace only.** Routes start and end 20 NM beyond the boundary; encounters in that
   run-in and run-out are not labelled and must be clipped when scoring.
 - **Warm start**: traffic is present from t = 0, created mid-route.
@@ -436,7 +437,8 @@ describes the tool as built.
 - **Wind** is constant (no layers); its label is the whole airspace for the whole run, scored separately.
 - **Modifiers** each add their own hotspot (a 5 NM corridor per level band, or a 10 NM disc for a turn).
 - **Evidence** statistics are checked over the hotspot footprint, not per grid cell. Interactions are
-  computed every 30 s.
+  computed every 30 s; a pair interacts when within 20 NM and less than 3000 ft (aircraft exactly 3000 ft
+  apart do not).
 - **minisky 0.0.2**: no holding command (holds are racetrack routes of fly-turn waypoints); climbs and
   descends on a fixed 3000 ft per 10 NM path, which compose plans on; the event descends at the steepest
   rate minisky flies for the type (about 3170 ft/min for the A333), not 6000 ft/min.
@@ -444,17 +446,53 @@ describes the tool as built.
   hotspot is a warning. After simulation, flights not holding their planned level are warned too.
 - **Bundle** adds `conflicts` and `flights` (planned and flown routes) tables. Bundles are byte-identical
   for the same config and seed, across processes.
-- **Matched pairs**: `matched_density` is matched at its own 120-minute duration; `matched_interactions`
-  up to 15 aircraft/h per stream.
+- **Matched pairs**: `matched_density` is matched for runs of an hour or more (within 4% at 60 to 240 min;
+  18% apart at 40 min); `matched_interactions` up to 15 aircraft/h per stream.
 - **No aircraft is created on top of another**: a flight whose creation puts it within 5 NM and less than
-  1000 ft of one already airborne (or created at the same instant) is dropped at compose time, the later in
-  plan order, and reported as a note (`Plan.notes`, not a warning), whatever the resolution setting. These
-  were artefacts of the warm start and shared reference times: an instant loss of separation with
-  resolution off, NaN positions in minisky's MVP resolution with it on.
+  1000 ft of one created at the same instant, or created earlier and not yet out of the airspace, is
+  dropped at compose time, the later in plan order, and reported as a note (`Plan.notes`, not a warning),
+  whatever the resolution setting. These were artefacts of the warm start and shared reference times: an
+  instant loss of separation with resolution off, NaN positions in minisky's MVP resolution with it on.
 - **Conflict resolution** (MVP) works for every preset; it reduces losses of separation but does not
   guarantee none. Any exception inside minisky is reported as a `SimError` with the simulation time.
-  `wrong_level`'s westbound stream is offset 3 NM so that no two aircraft start exactly above one another
-  1000 ft apart, which MVP cannot handle.
+
+### Fix wave after the final review (2026-11-27)
+
+The whole-branch review found two critical and eight important defects; all were fixed in one wave. What
+changed in the design, beyond the corrections folded into the list above:
+
+- **Input is validated before it reaches the simulator.** An aircraft type must be 2–4 capitals or digits
+  and known to the performance model (OpenAP's list); names and ids are 1–40 letters, digits, `_`, `.`,
+  `-`; `scenario.py` only writes an allow-list of commands and refuses a line with a line break, `>` or
+  `;`. A type field could previously carry scenario lines of its own into minisky. Numbers must be finite
+  and physical; a value that used to raise a raw exception is now a `ConfigError` naming its field.
+- **The creation rule no longer thins designed traffic.** It ignores aircraft that have left the airspace;
+  opposite directions are out of phase; overtaking aircraft are placed clear of every creation; a
+  crossing's or vertical block's first meeting is shifted off t = 0 (37 s at a right angle). Before,
+  `opposite_flows` lost 32 of 68 flights at its default intensity. A block losing more than 5% of its
+  flights to the rule is warned about. Measured over intensity 0 to 1 at 120 min: no preset loses more than
+  1.3% (`composite`, 3 of 250, at intensity 1), and `opposite_flows` loses none.
+- **minisky's protected zone is set to 999 ft** (`ZONEDH 999FT` in every scenario): aircraft exactly
+  1000 ft apart are no longer reported as conflicts or losses of separation. Streams stacked 1000 ft apart
+  now fly with resolution on, so `wrong_level` no longer needs its 3 NM workaround (its westbound stream is
+  10 NM along the line instead, so the first two aircraft are not created on one spot).
+- **Interactions**: the vertical bound of the interaction box is exclusive (less than 3000 ft).
+- **Labels are checked at the end of compose**: a hotspot without flights or with a window outside the run
+  is dropped with a warning, windows are clipped to the run, and a block's hotspot follows its flights when
+  a modifier moves all of them by one offset. Every preset has no classified interaction outside its
+  labels at its defaults, except `wrong_level` and `sudden_closure`, by design (README). `arrival_funnel`
+  was redesigned for this: its departures cross the funnel at the fix, climbing FL290 to FL350 below the
+  inbound arrivals, instead of flying 10 NM abeam an arrival line at shared levels. The event of
+  `non_nominal_event` now starts at FL400, and a hold's label lasts until its holders are 20 NM away.
+- **The hosted cap is applied inside compose**: a plan far beyond it is refused before the passes whose
+  cost grows with its size, and those passes hold bounded memory (one stream at 8000/h for 2 h: about
+  580 MB and 22 s, was 8.6 GB).
+- **Deployment**: `requirements.txt` installs the checkout in editable mode and pins streamlit, pydeck and
+  altair to the locked versions. The first deploy to Streamlit Community Cloud is still to be done.
+
+Measured after the wave, at each preset's defaults: `crossing_flows` 34 pairs in loss of separation with
+resolution off and 1 with it on; `holding_stack` none (238 artefact rows before); `disordered` 118 pairs;
+`wrong_level` 179 pairs (40, 179 and 328 at intensity 0.1, 0.5 and 0.9; 13, 39 and 76 over 40 min).
 
 ## Left to the builder
 
