@@ -44,11 +44,17 @@ def event(**kw):
     return {"type": "event", "id": "ev", "at": list(AT), "track": 180, "t_min": 15, **kw}
 
 
+def n_dropped(plan) -> int:
+    """Flights compose did not create because they would appear on top of another aircraft (its note)."""
+    return sum(int(n.split(" ")[0]) for n in plan.notes if "not created" in n)
+
+
 # --- disorder ---------------------------------------------------------------------------------------
 
 def test_disorder_count_follows_intensity():
-    assert len(plan_for(disorder(), intensity=0.0).flights) == 20  # 10/h over 2 h
-    assert len(plan_for(disorder(), intensity=1.0).flights) == 240  # 120/h
+    for intensity, n in ((0.0, 20), (1.0, 240)):  # 10/h and 120/h over 2 h, with the flights not created
+        plan = plan_for(disorder(), intensity=intensity)
+        assert len(plan.flights) + n_dropped(plan) == n
 
 
 def test_disorder_points_tracks_and_levels_are_random_inside_the_region():

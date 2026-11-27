@@ -287,7 +287,7 @@ if clicked:
         hint = " (save the edited YAML to a file and pass its path)" if edited else ""
         st.error(f"{exc}\n\nRun it locally with `csgen generate {name} --seed {seed}`{hint}.")
     except SimError as exc:
-        st.error(f"The simulator rejected a command: {exc}")
+        st.error(f"The simulation failed: {exc}")
     except Exception as exc:  # last resort: never show a traceback for editor input
         st.error(f"Generation failed ({type(exc).__name__}): {exc}")
     else:
@@ -352,6 +352,8 @@ def _hotspots_and_checks(run, title_prefix: str = "", stacked: bool = False) -> 
                 st.warning(w)
         else:
             st.html('<div class="cs-muted">No warnings from the post-run checks.</div>')
+        for note in plan.notes:
+            st.info(note)
 
 
 def _run_tiles(s: dict, wide: bool = False) -> str:

@@ -49,6 +49,7 @@ def test_app_generates_default_preset():
     assert not at.error
     assert _results_shown(at)
     assert at.slider(key="t_min").max == 15
+    assert any("not created" in i.value for i in at.info)  # compose's note, under the checks
     # moving the time slider redraws without re-simulating and without errors
     at.slider(key="t_min").set_value(3).run()
     assert not at.exception and _results_shown(at)

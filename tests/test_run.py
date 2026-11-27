@@ -85,3 +85,15 @@ def test_zero_flight_run_succeeds_and_bundles(tmp_path):
     p = write_bundle(run, tmp_path)
     assert json.loads((p / "labels.geojson").read_text())["features"] == []
     assert pd.read_parquet(p / "trajectories.parquet").empty
+
+
+def test_crossing_flows_runs_with_conflict_resolution():
+    """The crossing's t = 0 pair used to be created on top of each other, where MVP resolution gave NaN."""
+    import numpy as np
+
+    from csgen.config import load_preset, with_overrides
+
+    run = generate(with_overrides(load_preset("crossing_flows"), resolution=True, duration_min=20))
+    assert "RESO MVP" in run.scn
+    pos = run.trajectories[["latitude", "longitude", "altitude", "groundspeed", "track"]].to_numpy(float)
+    assert len(pos) and np.isfinite(pos).all()

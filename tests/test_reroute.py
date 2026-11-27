@@ -188,9 +188,11 @@ def test_block_hotspot_loses_flights_no_longer_passing_it():
     crossing = {"type": "crossing", "id": "x", "at": [0, 0], "rate_per_h": 12}
     plan = compose(cfg_with([crossing], [{"id": "a", "center": [0, 0], "radius_nm": 20}]))
     x, a = plan.hotspots
-    # the two flights created at the crossing point at t=0 are inside the area and keep their route
+    # the two flights planned at the crossing point at t=0 are inside the area and keep their route; the second
+    # would be created on top of the first and is not created
     assert x.id == "x" and sorted(x.callsigns) == sorted(f.callsign for f in plan.flights if f.planned_route is None)
-    assert len(x.callsigns) == 2 and x.params["n_rerouted_out"] == len(a.callsigns)
+    assert len(x.callsigns) == 1 and x.params["n_dropped_at_creation"] == 1
+    assert x.params["n_rerouted_out"] == len(a.callsigns)
     assert plan.warnings[0].startswith("a: 2 flight(s) planned inside the area")
 
 

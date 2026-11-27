@@ -14,7 +14,7 @@ from shapely.geometry import Point, Polygon
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
 from csgen.check import planned_conflicts
-from csgen.timing import t_end
+from csgen.timing import levels_at, positions_at, t_end
 from csgen.reroute import (
     RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots, rejoin_time,
 )
@@ -185,6 +185,72 @@ def _apply_areas(cfg: ScenarioConfig, airspace: Airspace, areas: list[BlockedAre
     return flights, hotspots
 
 
+CREATION_SEP_NM = 5.0
+CREATION_SEP_FL = 10  # 1000 ft
+
+
+def drop_creation_conflicts(flights: list[Flight], wind: Wind | None) -> tuple[list[Flight], list[Flight]]:
+    """(kept, dropped): in order, a flight is dropped when, at its creation, a flight kept before it is
+    airborne (or created at the same instant) within CREATION_SEP_NM and less than CREATION_SEP_FL of it.
+
+    An aircraft appearing inside another's protected zone is an artefact of the warm start and of blocks
+    sharing reference times, not designed complexity (and minisky's conflict resolution fails on it)."""
+    if not flights:
+        return [], []
+    entries = np.array([f.t_entry for f in flights])
+    times = np.unique(entries)
+    # each flight's planned position at every creation instant of its life, in one vectorised call
+    rows_k, rows_i, rows_lat, rows_lon, rows_fl = [], [], [], [], []
+    for i, f in enumerate(flights):
+        lo = int(np.searchsorted(times, f.t_entry, side="left"))
+        hi = int(np.searchsorted(times, t_end(f, wind), side="right"))
+        if hi <= lo:
+            continue
+        ts = times[lo:hi]
+        lat, lon = positions_at(f, ts, wind)
+        rows_k.append(np.arange(lo, hi))
+        rows_i.append(np.full(hi - lo, i))
+        rows_lat.append(lat)
+        rows_lon.append(lon)
+        rows_fl.append(levels_at(f, ts, wind))
+    k, idx, lat, lon, fl = (np.concatenate(v) for v in (rows_k, rows_i, rows_lat, rows_lon, rows_fl))
+    order = np.argsort(k, kind="stable")
+    k, idx, lat, lon, fl = k[order], idx[order], lat[order], lon[order], fl[order]
+    bounds = np.searchsorted(k, np.arange(len(times) + 1))
+    alive = np.ones(len(flights), dtype=bool)
+    for t_k in range(len(times)):
+        g = slice(bounds[t_k], bounds[t_k + 1])
+        gi, glat, glon, gfl = idx[g], lat[g], lon[g], fl[g]
+        created = np.flatnonzero(entries[gi] == times[t_k])
+        if len(gi) < 2 or not len(created):
+            continue
+        for r in created:  # in plan order: rows of one instant keep the flights' order
+            c = gi[r]
+            others = alive[gi] & (gi != c) & ((entries[gi] < times[t_k]) | (gi < c))
+            if not others.any():
+                continue
+            dx = (glon[others] - glon[r]) * 60.0 * np.cos(np.radians(glat[r]))
+            dy = (glat[others] - glat[r]) * 60.0
+            close = (np.hypot(dx, dy) < CREATION_SEP_NM) & (np.abs(gfl[others] - gfl[r]) < CREATION_SEP_FL)
+            if close.any():
+                alive[c] = False
+    return ([f for f, a in zip(flights, alive) if a], [f for f, a in zip(flights, alive) if not a])
+
+
+def _drop_from_hotspots(dropped: list[Flight], hotspots: list[Hotspot]) -> list[str]:
+    """Take the dropped flights out of every hotspot (counted in `params["n_dropped_at_creation"]`); the note."""
+    if not dropped:
+        return []
+    gone = {f.callsign for f in dropped}
+    for h in hotspots:
+        n = sum(cs in gone for cs in h.callsigns)
+        if n:
+            h.callsigns = [cs for cs in h.callsigns if cs not in gone]
+            h.params["n_dropped_at_creation"] = n
+    return [f"{len(dropped)} flight(s) not created: each would have appeared within {CREATION_SEP_NM:g} NM and "
+            f"{CREATION_SEP_FL * 100} ft of another aircraft: {', '.join(f.callsign for f in dropped)}"]
+
+
 def compose(cfg: ScenarioConfig) -> Plan:
     import csgen.blocks  # noqa: F401  (registers the block builders)
     from csgen.modifiers import apply_modifiers, validate_modifiers
@@ -220,6 +286,8 @@ def compose(cfg: ScenarioConfig) -> Plan:
         taken = {b.id for b in cfg.blocks} | {x.id for x in cfg.blocked_areas}
         hotspots.append(_wind_hotspot(cfg, airspace, duration_s, wind, flights, taken))
     flights.sort(key=lambda f: (f.t_entry, f.callsign))
-    plan = Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings)
+    flights, dropped = drop_creation_conflicts(flights, wind)
+    notes = _drop_from_hotspots(dropped, hotspots)
+    plan = Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings, notes)
     plan.warnings += planned_conflicts(plan)
     return plan

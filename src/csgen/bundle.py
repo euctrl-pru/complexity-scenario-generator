@@ -19,14 +19,16 @@ FLIGHT_COLUMNS = ["callsign", "typecode", "t_entry", "block_id", "route", "plann
 
 
 def resolved_config(run: Run | Pair) -> dict:
-    """Full config plus versions and warnings under `meta` (which `load_config` accepts). A pair's warnings
-    are prefixed with their variant ('a: ...')."""
+    """Full config plus versions, warnings and notes under `meta` (which `load_config` accepts). A pair's
+    warnings and notes are prefixed with their variant ('a: ...')."""
     d = run.config.model_dump(mode="json")
     if isinstance(run, Pair):
         warnings = [f"{key}: {w}" for key, r in run.items() for w in r.warnings]
+        notes = [f"{key}: {n}" for key, r in run.items() for n in r.plan.notes]
     else:
-        warnings = list(run.warnings)
-    d["meta"] = {"versions": {"csgen": version("csgen"), "minisky": version("minisky")}, "warnings": warnings}
+        warnings, notes = list(run.warnings), list(run.plan.notes)
+    d["meta"] = {"versions": {"csgen": version("csgen"), "minisky": version("minisky")}, "warnings": warnings,
+                 "notes": notes}
     return d
 
 

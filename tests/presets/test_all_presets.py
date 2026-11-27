@@ -9,6 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from csgen.bundle import write_bundle
@@ -105,3 +106,14 @@ def test_preset_is_reproducible(name, tmp_path):
     assert Path("trajectories.parquet") in files or Path("a/trajectories.parquet") in files
     for f in files:
         assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes(), f
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_preset_runs_with_conflict_resolution(name):
+    """Every preset (each variant of a pair) flies 20 minutes with resolution on, with finite states."""
+    cfg = with_overrides(load_preset(name), resolution=True, duration_min=20)
+    runs = {"": generate(cfg)} if cfg.variants is None else dict(generate_pair(cfg))
+    for key, run in runs.items():
+        states = run.trajectories[["latitude", "longitude", "altitude", "groundspeed", "track"]].to_numpy(float)
+        assert len(states) and np.isfinite(states).all(), key

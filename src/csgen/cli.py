@@ -74,6 +74,8 @@ def _print_run(run, prefix: str = "") -> None:
     print(f"{prefix}interactions: {len(run.interactions)}")
     for w in run.warnings:
         print(f"{prefix}warning: {w}")
+    for n in run.plan.notes:
+        print(f"{prefix}note: {n}")
 
 
 def main(argv: list[str] | None = None) -> int:

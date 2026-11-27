@@ -38,6 +38,7 @@ def test_bundle_contents_and_roundtrip(tmp_path, crossing_run):
     raw = yaml.safe_load((p / "config.yaml").read_text())
     assert raw["meta"]["versions"]["minisky"] == "0.0.2"
     assert raw["meta"]["warnings"] == []
+    assert raw["meta"]["notes"] == crossing_run.plan.notes != []  # the crossing's t = 0 pair, one dropped
     cfg = load_config(p / "config.yaml")
     again = generate(cfg)
     pd.testing.assert_frame_equal(again.trajectories, crossing_run.trajectories)

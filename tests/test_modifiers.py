@@ -229,7 +229,8 @@ def test_wrong_level_takes_moved_flights_out_of_the_blocks_level_band():
     x = hotspot(plan, "x")
     moved = {f.callsign for f in plan.flights if f.route[0].fl == 380}
     assert moved and not moved & set(x.callsigns)
-    assert x.params["n_moved_out"] == len(moved)
+    # a moved flight that would be created on top of another moved one is not created
+    assert x.params["n_moved_out"] == len(moved) + hotspot(plan, "x.wrong_level").params.get("n_dropped_at_creation", 0)
     assert set(x.callsigns) == {f.callsign for f in plan.flights} - moved
 
 

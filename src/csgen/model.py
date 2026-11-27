@@ -114,3 +114,4 @@ class Plan:
     blocked_areas: list[BlockedArea]
     options: Options
     warnings: list[str] = field(default_factory=list)  # from compose, e.g. flights that could not be rerouted
+    notes: list[str] = field(default_factory=list)  # informational, e.g. flights not created (see compose)

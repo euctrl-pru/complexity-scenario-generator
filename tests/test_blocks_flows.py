@@ -66,6 +66,11 @@ def by_callsign(plan):
     return sorted(plan.flights, key=lambda f: f.callsign)
 
 
+def n_dropped(plan) -> int:
+    """Flights compose did not create because they would appear on top of another aircraft (its note)."""
+    return sum(int(n.split(" ")[0]) for n in plan.notes if "not created" in n)
+
+
 # --- (a) counts follow the lerp bounds over 2 h ---------------------------------------------------
 
 @pytest.mark.parametrize("block, low, high", [
@@ -75,8 +80,10 @@ def by_callsign(plan):
     (vertical(), 24 + 4, 24 + 48),     # 12/h cruise + lerp(2, 24) movers
 ])
 def test_counts_follow_intensity(block, low, high):
-    assert len(plan_for(block, intensity=0.0).flights) == low
-    assert len(plan_for(block, intensity=1.0).flights) == high
+    # counted with the flights not created on top of another aircraft (shared reference times, warm start)
+    for intensity, n in ((0.0, low), (1.0, high)):
+        plan = plan_for(block, intensity=intensity)
+        assert len(plan.flights) + n_dropped(plan) == n
 
 
 # --- (b) the meeting condition holds ---------------------------------------------------------------
@@ -187,7 +194,8 @@ def test_overtake_each_fast_aircraft_catches_a_slow_one_inside_the_airspace(inte
     plan = plan_for(overtake(), intensity=intensity)
     slow = [f for f in plan.flights if f.route[0].mach == pytest.approx(0.70)]
     fast = [f for f in plan.flights if f.route[0].mach == pytest.approx(0.84)]
-    assert len(slow) == 24 and len(fast) == round(2 * (2 + 18 * intensity))
+    assert len(slow) + len(fast) + n_dropped(plan) == 24 + round(2 * (2 + 18 * intensity))
+    missed = []
     for f in fast:
         times = timing.leg_times(f)
         met = False
@@ -203,7 +211,11 @@ def test_overtake_each_fast_aircraft_catches_a_slow_one_inside_the_airspace(inte
                     break
             if met:
                 break
-        assert met, f"{f.callsign} never catches a slow aircraft inside the airspace"
+        if not met:
+            missed.append(f.callsign)
+    # a fast aircraft whose slow one was not created (it would have appeared on top of another) has nothing to
+    # catch; every other fast aircraft catches one
+    assert len(missed) <= n_dropped(plan), f"{missed} never catch a slow aircraft inside the airspace"
 
 
 def _movers(plan, cruise_fl=350):
@@ -216,7 +228,8 @@ def test_vertical_movers_pass_the_point_at_cruise_level(from_fl, to_fl):
     plan = plan_for(vertical(from_fl=from_fl, to_fl=to_fl, cruise_fl=cruise, mover_rate_per_h=6))
     movers = _movers(plan, cruise)
     cruisers = [f for f in plan.flights if f not in movers]
-    assert len(movers) == 12 and len(cruisers) == 24
+    # the mover meeting a cruiser at the point at t = 0 would be created on top of it: not created
+    assert len(movers) + n_dropped(plan) == 12 and len(cruisers) == 24
     for f in movers:
         assert f.route[0].fl in (from_fl,) or f.t_entry == 0
         assert f.route[-1].fl == to_fl
@@ -230,7 +243,8 @@ def test_vertical_movers_pass_the_point_at_cruise_level(from_fl, to_fl):
 def test_vertical_mover_warm_started_mid_climb():
     plan = plan_for(vertical(mover_rate_per_h=30, cruise_rate_per_h=30))
     movers = sorted(_movers(plan), key=lambda f: f.callsign)
-    f = movers[1]  # passes AT at t = 120 s, so it starts the run mid-climb (climb starts 20 NM before AT)
+    # the mover passing AT at t = 120 s starts the run mid-climb (climb starts 20 NM before AT)
+    f = next(m for m in movers if (d := dist_to_at(m, 120.0)) is not None and d < 1.0)
     assert f.t_entry == 0.0
     assert 290 < f.route[0].fl < 350
     assert dist_to_at(f, 120.0) < 1.0

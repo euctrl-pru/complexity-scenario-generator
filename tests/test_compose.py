@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from csgen.compose import compose
-from csgen.config import ConfigError, load_config
+from csgen.config import ConfigError, list_presets, load_config, load_preset, variant_config
 
 
 def stream(id="s", **kw):
@@ -48,7 +48,8 @@ def test_different_seed_differs_for_poisson():
 
 
 def test_callsigns_unique_past_999():
-    plan = compose(cfg_of([stream(rate_per_h=600)]))
+    # 72/h (50 s, ~6 NM in trail) for 1000 min: closer spacing would drop flights created on top of others
+    plan = compose(cfg_of([stream(rate_per_h=72)], duration_min=1000))
     names = [f.callsign for f in plan.flights]
     assert len(names) == 1200 and len(set(names)) == 1200
     assert all(re.fullmatch(r"[A-Z0-9]+", n) for n in names)
@@ -105,3 +106,78 @@ def test_plan_carries_options_and_metadata():
     plan = compose(cfg_of([stream()], seed=3, duration_min=60))
     assert plan.seed == 3 and plan.duration_s == 3600 and plan.name == "t"
     assert plan.options.resolution is False
+
+
+# --- no aircraft created on top of another ---------------------------------------------------------------
+
+def creation_conflicts(plan):
+    """Pairs (earlier, later) where `later` is created within 5 NM and less than 1000 ft of `earlier`, which is
+    airborne (or created) at that instant: a brute-force check with the planning estimate."""
+    from csgen import geo
+    from csgen.timing import position_at
+
+    found = []
+    for k, late in enumerate(plan.flights):
+        p = position_at(late, late.t_entry, plan.options.wind)
+        for early in plan.flights[:k]:
+            q = position_at(early, late.t_entry, plan.options.wind)
+            if q is None:
+                continue
+            if geo.distance_nm(p[0], p[1], q[0], q[1]) < 5.0 and abs(p[2] - q[2]) < 10:
+                found.append((early.callsign, late.callsign))
+    return found
+
+
+def crossing_cfg(**kw):
+    # both streams have a reference time at t = 0 at the crossing point: warm start creates one aircraft of
+    # each there, on top of each other
+    return cfg_of([{"type": "crossing", "id": "x", "at": [0, 0], "rate_per_h": 12}], duration_min=30, **kw)
+
+
+def test_aircraft_created_on_top_of_another_is_dropped_with_a_note():
+    plan = compose(crossing_cfg())
+    assert creation_conflicts(plan) == []
+    assert plan.warnings == []
+    assert len(plan.notes) == 1 and "1 flight" in plan.notes[0] and "5 NM" in plan.notes[0]
+    (h,) = plan.hotspots
+    assert h.params["n_dropped_at_creation"] == 1
+    assert set(h.callsigns) == {f.callsign for f in plan.flights}
+
+
+def test_dropped_flight_is_the_later_one_in_plan_order():
+    from csgen.compose import drop_creation_conflicts
+    from csgen.model import Flight, RoutePoint
+
+    def flight(cs, t, lon0, fl=350):
+        return Flight(cs, "A320", t, [RoutePoint(50.0, lon0, fl=fl, mach=0.78), RoutePoint(50.0, lon0 + 3.0)], "s")
+
+    from csgen.timing import position_at
+
+    a1 = flight("A1", 0.0, 4.0)
+    _, lon_600, _ = position_at(a1, 600.0)
+    flights = [a1, flight("B1", 0.0, 4.0),  # same point, same instant: B1 goes
+               flight("C1", 0.0, 4.0, fl=360),  # 1000 ft above: kept
+               flight("D1", 600.0, 4.0),  # where A1 was 10 min earlier: kept
+               flight("E1", 600.0, lon_600 + 0.05)]  # 2 NM ahead of A1 at 600 s: goes
+    kept, dropped = drop_creation_conflicts(flights, None)
+    assert [f.callsign for f in kept] == ["A1", "C1", "D1"]
+    assert [f.callsign for f in dropped] == ["B1", "E1"]
+
+
+def test_creation_conflicts_do_not_depend_on_resolution():
+    on, off = compose(crossing_cfg(options={"resolution": True})), compose(crossing_cfg())
+    assert sig(on) == sig(off)
+
+
+def test_aircraft_stacked_1000ft_apart_are_kept():
+    blocks = [stream("a", fl=350, rate_per_h=12), stream("b", fl=360, rate_per_h=12)]
+    plan = compose(cfg_of(blocks, duration_min=30))
+    assert plan.notes == []
+    assert len(plan.flights) == 2 * len([f for f in plan.flights if f.block_id == "a"])
+
+
+@pytest.mark.parametrize("name", list_presets())
+def test_no_preset_creates_an_aircraft_on_top_of_another(name):
+    cfg = load_preset(name)
+    for c in [cfg] if cfg.variants is None else [variant_config(cfg, k) for k in cfg.variants]:
+        assert creation_conflicts(compose(c)) == []

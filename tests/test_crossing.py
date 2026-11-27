@@ -24,9 +24,11 @@ def plan_for(**kw):
 
 
 def split(plan):
-    n = len(plan.flights) // 2
+    """The two streams, by track (the first callsign is in the first stream)."""
     flights = sorted(plan.flights, key=lambda f: f.callsign)
-    return flights[:n], flights[n:]
+    first = track(flights[0])
+    a = [f for f in flights if abs((track(f) - first + 180) % 360 - 180) < 20]
+    return a, [f for f in flights if f not in a]
 
 
 def track(f):
@@ -38,9 +40,16 @@ def at_latlon(plan):
     return geo.to_latlon(plan.airspace.center, *AT)
 
 
+def n_dropped(plan) -> int:
+    """Flights compose did not create because they would appear on top of another aircraft (its note)."""
+    return sum(int(n.split(" ")[0]) for n in plan.notes if "not created" in n)
+
+
 def test_two_streams_with_given_angle():
-    a, b = split(plan_for(rate_per_h=6, track=30, angle=90))
-    assert len(a) == len(b) == 12
+    plan = plan_for(rate_per_h=6, track=30, angle=90)
+    a, b = split(plan)
+    # the second stream's t = 0 aircraft would be created on top of the first's at the point: not created
+    assert len(a) == 12 and len(b) + n_dropped(plan) == 12
     # local-plane tracks differ slightly from great-circle bearings, so compare the two groups
     assert all(abs(track(fa) - track(fb) + 90) < 1 for fa, fb in zip(a, b))
     assert all(abs(track(f) - 30) < 3 for f in a)
@@ -80,12 +89,12 @@ def test_hotspot_level_band_spans_both_streams():
 def test_intensity_drives_rate():
     for intensity, per_stream in ((0.0, 8), (1.0, 60)):
         plan = plan_for(intensity=intensity)
-        assert len(plan.flights) == 2 * per_stream
+        assert len(plan.flights) + n_dropped(plan) == 2 * per_stream
 
 
 def test_scenario_intensity_overrides_main_block():
     plan = plan_for(main=True, intensity=0.0, scenario_intensity=1.0)
-    assert len(plan.flights) == 120 and plan.hotspots[0].intensity == 1.0
+    assert len(plan.flights) + n_dropped(plan) == 120 and plan.hotspots[0].intensity == 1.0
 
 
 def test_active_window_limits_traffic():
