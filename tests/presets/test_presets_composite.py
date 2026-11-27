@@ -50,6 +50,8 @@ def test_composite_runs_clean(intensity):
     assert run.warnings == []
     out = _outside_in_airspace(run)
     assert out["los"].sum() == 0, out[out["los"]].head(10).to_string()
+    # every conflict that occurs is inside a hotspot active at that time
+    assert out["conflict"].sum() == 0, out[out["conflict"]].head(10).to_string()
 
 
 def test_composite_hotspots_follow_their_windows():

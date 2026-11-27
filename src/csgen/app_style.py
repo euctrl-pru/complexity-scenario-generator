@@ -126,7 +126,8 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 .st-key-generate button p {{ color: {BG}; }}
 
 /* the map frame (the scopes of a pair are keyed scope_ plus the variant name) */
-.st-key-scope, [class*="st-key-scope_"] {{ border: 1px solid {LINE}; border-radius: 4px; overflow: hidden; background: {BG}; }}
+.st-key-scope, [class*="st-key-scope_"] {{ border: 1px solid {LINE}; border-radius: 4px; overflow: hidden;
+  background: {BG}; }}
 .st-key-timeline {{ margin-bottom: -.4rem; }}
 
 /* brand + readout bar */

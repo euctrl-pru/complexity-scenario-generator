@@ -17,6 +17,7 @@ from csgen.bundle import write_bundle, zip_bundle
 from csgen.cli import main
 from csgen.config import ConfigError, load_config, load_preset, variant_config, with_overrides
 from csgen.run import Cap, CapExceeded, generate, generate_pair, match_report
+from csgen.timing import leg_times
 
 from presets.test_presets_flows import _outside_in_airspace
 from presets.test_presets_other import _mean_dispersion
@@ -33,6 +34,13 @@ def pair_cfg(duration_min=10, **variants):
     variants = variants or {"a": [crossing()], "b": [crossing(angle=30)]}
     return load_config({"name": "p", "seed": 3, "duration_min": duration_min, "airspace": {}, "options": {},
                         "blocks": [], "match": "interaction_pairs", "variants": variants})
+
+
+def _time_at_crossing(flight) -> float:
+    """Planned time the flight passes the crossing point (the local origin, a point on its route)."""
+    lat0, lon0 = load_config({"name": "x", "airspace": {}, "options": {}, "blocks": []}).airspace.center
+    i = next(i for i, p in enumerate(flight.route) if abs(p.lat - lat0) < 1e-6 and abs(p.lon - lon0) < 1e-6)
+    return float(leg_times(flight)[i])
 
 
 @lru_cache(maxsize=None)
@@ -70,8 +78,9 @@ def test_generate_pair_returns_run_per_variant_with_same_seed():
         alone = generate(variant_config(cfg, key))
         pd.testing.assert_frame_equal(alone.trajectories, run.trajectories)
     # identical rates and seed: the same reference times at the crossing point
-    t_ref = {k: sorted(f.t_entry for f in r.plan.flights) for k, r in pair.items()}
-    assert len(t_ref["a"]) == len(t_ref["b"]) > 0
+    t_ref = {k: sorted(_time_at_crossing(f) for f in r.plan.flights) for k, r in pair.items()}
+    assert len(t_ref["a"]) > 0
+    assert t_ref["a"] == pytest.approx(t_ref["b"], abs=1.0)
     # progress covers both runs once, in order
     assert progress == sorted(progress) and progress[-1] == 1.0
     assert any(0.4 < p < 0.6 for p in progress)

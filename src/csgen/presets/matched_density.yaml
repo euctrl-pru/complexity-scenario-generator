@@ -6,7 +6,11 @@ match: peak_count
 airspace: {}
 options: {}
 # a: dense_ordered's five parallel lanes; b: free-route traffic over the whole airspace on the same levels.
-# The disorder rates are set so the planned peak of simultaneous aircraft inside the airspace equals a's.
+# The disorder rates are set so the planned peak of simultaneous aircraft inside the airspace equals a's, in
+# expectation over seeds. The match holds at this preset's own duration, 120 min: an evenly spaced stream's
+# peak does not depend on the duration, but the disorder's peak (the most aircraft its random chords put in
+# the airspace at once) grows with it, so a shorter run leaves b below a (~15% at 40 min) and a longer one
+# above. `times: even` spreads b's times evenly, so only its geometry is random and its density stays steady.
 blocks: []
 variants:
   a:

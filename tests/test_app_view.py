@@ -10,6 +10,7 @@ import pytest
 
 from csgen import app_view, geo
 from csgen.config import list_presets, load_config, load_preset
+from csgen.metrics import peak_in_airspace
 from csgen.run import generate
 
 
@@ -105,7 +106,9 @@ def test_summary_counts_match_frames(crossing_run):
     s = app_view.summary(crossing_run)
     traj = crossing_run.trajectories
     assert s["aircraft"] == traj["callsign"].nunique() > 0
-    assert s["peak_simultaneous"] == traj.groupby("timestamp")["callsign"].nunique().max()
+    # peak inside the airspace: the run-in and run-out beyond the boundary do not count
+    assert 0 < s["peak_in_airspace"] <= traj.groupby("timestamp")["callsign"].nunique().max()
+    assert s["peak_in_airspace"] == peak_in_airspace(traj, crossing_run.plan.airspace.polygon)
     assert s["interactions"] == len(crossing_run.interactions) > 0
     c = crossing_run.conflicts
     assert s["conflicts"] == len(c[c["kind"] == "conflict"][["callsign_a", "callsign_b"]].drop_duplicates())
@@ -122,7 +125,7 @@ def test_views_handle_empty_run(empty_run):
     assert app_view.hotspot_frame(empty_run.plan, 60, band).empty
     assert app_view.hotspot_table(empty_run.plan).empty
     assert app_view.summary(empty_run) == dict.fromkeys(
-        ["aircraft", "peak_simultaneous", "interactions", "conflicts", "los", "warnings"], 0
+        ["aircraft", "peak_in_airspace", "interactions", "conflicts", "los", "warnings"], 0
     )
 
 
@@ -373,3 +376,29 @@ def test_ring_hotspot_keeps_its_hole_for_the_map(closure_plan):
 def test_wind_text(closure_plan, crossing_run):
     assert app_view.wind_text(closure_plan) == "250°/45 kt"
     assert app_view.wind_text(crossing_run.plan) is None
+
+
+def test_run_cache_bounds_entries_lru_and_expires():
+    now = [0.0]
+    cache = app_view.RunCache(max_entries=2, ttl_s=100, clock=lambda: now[0])
+    assert cache.get("a") is None and len(cache) == 0  # a lookup never creates an entry
+    cache.put("a", 1)
+    cache.put("b", 2)
+    assert cache.get("a") == 1  # a is now the most recently used...
+    cache.put("c", 3)
+    assert cache.get("b") is None and cache.get("a") == 1 and cache.get("c") == 3  # ...so b was evicted
+    now[0] = 101
+    assert cache.get("a") is None and len(cache) == 0  # expired
+    cache.put("d", 4)
+    cache.evict("d")
+    assert cache.get("d") is None
+
+
+def test_run_cache_is_one_per_process_and_takes_new_limits():
+    cache = app_view.run_cache()
+    before = cache.max_entries, cache.ttl_s
+    try:
+        assert app_view.run_cache(max_entries=3, ttl_s=60) is cache
+        assert (cache.max_entries, cache.ttl_s) == (3, 60)
+    finally:
+        app_view.run_cache(*before)

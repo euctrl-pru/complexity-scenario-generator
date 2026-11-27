@@ -89,7 +89,8 @@ def _local_to_latlon(ctx: Ctx, poly: Polygon) -> Polygon:
 @register("disorder", validate=_validate)
 def build_disorder(cfg: DisorderConfig, ctx: Ctx) -> BlockOutput:
     """Each aircraft: a uniformly random point in the region, track and level, and a time at that point
-    (uniformly random, or evenly spread with `times: even`). Its route is the region's chord through the point, extended EXTEND_NM at both ends."""
+    (uniformly random, or evenly spread with `times: even`). Its route is the region's chord through the
+    point, extended EXTEND_NM at both ends."""
     rate = cfg.per_h
     if rate is None:
         rate = lerp(cfg.per_h_min, cfg.per_h_max, effective_intensity(ctx.cfg, cfg))

@@ -30,6 +30,11 @@ def _results_shown(at):
     return all(_shown(at, k) for k in ("stats", "timeline", "legend", "scope"))
 
 
+def _shown_runs(at) -> dict:
+    """The cached runs the session shows, by variant ('' for a single run); None for an evicted one."""
+    return {k: app_view.run_cache().get(key) for k, key in at.session_state["shown"]["keys"].items()}
+
+
 def _app(duration_min=15):
     at = AppTest.from_file(APP, default_timeout=120).run()
     assert not at.exception
@@ -80,7 +85,7 @@ def test_unexpected_error_is_shown_not_raised(monkeypatch):
     def boom(*a, **k):
         raise KeyError("surprise")
 
-    monkeypatch.setattr(run_module, "generate", boom)
+    monkeypatch.setattr(run_module, "simulate_plan", boom)
     at = _app(duration_min=7)  # a duration no other test uses, so the cache cannot answer
     at.button(key="generate").click().run()
     assert not at.exception
@@ -95,7 +100,7 @@ def test_edited_yaml_is_used_and_controls_still_override():
     at.text_area(key="yaml").set_value(app_view.config_yaml(cfg))
     at.button(key="generate").click().run()
     assert not at.exception and not at.error
-    run = at.session_state["generated"].run
+    run = _shown_runs(at)[""].run
     assert (run.config.name, run.config.seed, run.config.duration_min) == ("mine", 7, 15)
     assert {b.id for b in run.config.blocks} == {"south", "north"}
 
@@ -146,7 +151,8 @@ def test_a_second_session_gets_the_cached_run():
     second = _app(duration_min=6)
     second.button(key="generate").click().run()  # a cache hit in another session (and so another page run)
     assert not second.exception and not second.error and _results_shown(second)
-    assert second.session_state["generated"] is first.session_state["generated"]
+    assert second.session_state["shown"] == first.session_state["shown"]
+    assert _shown_runs(second)[""] is _shown_runs(first)[""]
 
 
 def test_progress_bar_is_driven_by_the_simulation(monkeypatch):
@@ -165,16 +171,19 @@ def test_changing_preset_clears_the_shown_run():
     assert _results_shown(at)
     at.selectbox(key="preset").set_value("calm_baseline").run()
     assert not at.exception
-    assert "generated" not in at.session_state and not _shown(at, "stats")
+    assert "shown" not in at.session_state and not _shown(at, "stats")
 
 
 def test_generation_lock_is_released_after_a_failed_generation(monkeypatch):
-    monkeypatch.setenv("CSGEN_HOSTED", "1")
-    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "2")
-    at = _app(duration_min=9)  # a duration no other test uses: the cap error is raised inside the lock
+    def boom(*a, **k):
+        raise RuntimeError("simulator down")
+
+    real = run_module.simulate_plan
+    monkeypatch.setattr(run_module, "simulate_plan", boom)
+    at = _app(duration_min=9)  # a duration no other test uses: the error is raised inside the lock
     at.button(key="generate").click().run()
-    assert len(at.error) == 1 and "csgen generate" in at.error[0].value
-    monkeypatch.delenv("CSGEN_HOSTED")
+    assert len(at.error) == 1 and "simulator down" in at.error[0].value
+    monkeypatch.setattr(run_module, "simulate_plan", real)
     at.button(key="generate").click().run(timeout=60)  # would hang if the lock were still held
     assert not at.exception and not at.error and _results_shown(at)
 
@@ -194,10 +203,10 @@ def test_autorun_query_parameter_generates_on_first_load_only():
     assert not at.exception and not at.error
     assert at.selectbox(key="preset").value == "calm_baseline"
     assert _results_shown(at)
-    assert at.session_state["generated"].run.config.name == "calm_baseline"
+    assert _shown_runs(at)[""].run.config.name == "calm_baseline"
     # a later preset change clears the run and does not trigger another generation
     at.selectbox(key="preset").set_value("dense_ordered").run()
-    assert "generated" not in at.session_state
+    assert "shown" not in at.session_state
 
 
 def test_zero_flight_run_shows_no_traffic_state():
@@ -217,7 +226,7 @@ def test_autorun_respects_the_hosted_cap(monkeypatch):
     at.run()
     assert not at.exception
     assert len(at.error) == 1 and "csgen generate dense_ordered" in at.error[0].value
-    assert "generated" not in at.session_state and not _shown(at, "stats")
+    assert "shown" not in at.session_state and not _shown(at, "stats")
 
 
 def test_app_draws_blocked_areas_and_shows_the_wind(monkeypatch):
@@ -276,22 +285,23 @@ def test_pair_shows_two_scopes_one_clock_and_the_match(monkeypatch):
     at.button(key="generate").click().run()
     assert not at.exception and not at.error and _pair_shown(at)
     assert not _shown(at, "scope") and not _shown(at, "stats")
-    result = at.session_state["generated"]
-    assert set(result.views) == {"a", "b"} and result.match["quantity"] == "interaction_pairs"
-    assert [v.run.config.seed for v in result.views.values()] == [result.pair.config.seed] * 2
+    shown = at.session_state["shown"]
+    runs = _shown_runs(at)
+    assert set(runs) == {"a", "b"} and shown["match"]["quantity"] == "interaction_pairs"
+    assert [v.run.config.seed for v in runs.values()] == [shown["config"].seed] * 2
     html = " ".join(str(h.proto) for h in at.get("html"))
     assert "Rel. diff" in html and "horizontal interaction pairs" in html
     # one time slider drives both scopes, without re-simulating
     generated.clear()
     at.slider(key="t_min").set_value(5).run()
     assert not at.exception and _pair_shown(at) and len(generated) == 2
-    assert at.session_state["generated"] is result
+    assert all(_shown_runs(at)[k] is runs[k] for k in runs)
 
 
 def test_pair_runs_are_cached_one_entry_per_variant(monkeypatch):
     calls = []
-    real = run_module.generate
-    monkeypatch.setattr(run_module, "generate", lambda cfg, **k: calls.append(cfg.name) or real(cfg, **k))
+    real = run_module.simulate_plan
+    monkeypatch.setattr(run_module, "simulate_plan", lambda cfg, *a, **k: calls.append(cfg.name) or real(cfg, *a, **k))
     at = _pair_app(duration_min=13)  # a duration no other test uses, so both variants really run
     at.button(key="generate").click().run()
     assert not at.exception and not at.error
@@ -304,13 +314,13 @@ def test_pair_cap_message_names_the_variant(monkeypatch):
     monkeypatch.setenv("CSGEN_HOSTED", "1")
     monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "15")
     simulated = []
-    monkeypatch.setattr(run_module, "generate", lambda *a, **k: simulated.append(a))
+    monkeypatch.setattr(run_module, "simulate_plan", lambda *a, **k: simulated.append(a))
     at = _pair_app(preset="matched_density")
     at.button(key="generate").click().run()
     assert not at.exception
     assert len(at.error) == 1 and at.error[0].value.startswith("Variant a of this pair plans")
     assert "csgen generate matched_density" in at.error[0].value
-    assert simulated == [] and "generated" not in at.session_state  # nothing simulated before the check
+    assert simulated == [] and "shown" not in at.session_state  # nothing simulated before the check
 
 
 def test_pair_download_zips_both_variants_on_demand(monkeypatch):
@@ -331,3 +341,68 @@ def test_autorun_generates_a_pair():
     at.query_params["preset"] = "matched_interactions"
     at.run()
     assert not at.exception and not at.error and _pair_shown(at)
+
+
+# --- the run cache: sessions hold keys, the cache holds the runs ---------------------------------------
+
+def test_slider_move_reads_from_the_cache_without_regenerating(monkeypatch):
+    at = _app(duration_min=8)  # a duration no other test uses
+    at.button(key="generate").click().run()
+    calls = []
+    monkeypatch.setattr(run_module, "simulate_plan", lambda *a, **k: calls.append(a))
+    at.slider(key="t_min").set_value(2).run()
+    assert not at.exception and _results_shown(at) and calls == []
+    yaml_text, cap = at.session_state["shown"]["keys"][""]  # the session holds the cache key, not the run
+    assert isinstance(yaml_text, str) and cap is None
+
+
+def test_evicted_run_shows_the_expired_state():
+    at = _app(duration_min=8)
+    at.button(key="generate").click().run()
+    app_view.run_cache().clear()  # as if evicted or expired
+    at.slider(key="t_min").set_value(3).run()
+    assert not at.exception and not at.error
+    assert _shown(at, "expired") and _shown(at, "scope") and not _shown(at, "stats")
+    at.button(key="generate").click().run()  # Generate recreates it
+    assert not at.exception and _results_shown(at) and not _shown(at, "expired")
+
+
+def test_pair_with_one_variant_evicted_shows_the_expired_state():
+    at = _pair_app()
+    at.button(key="generate").click().run()
+    app_view.run_cache().evict(at.session_state["shown"]["keys"]["b"])
+    at.slider(key="t_min").set_value(3).run()
+    assert not at.exception and not at.error
+    assert _shown(at, "expired") and _shown(at, "scope_a") and _shown(at, "scope_b")
+    assert not _shown(at, "match") and not _shown(at, "stats_a")
+
+
+def test_failed_generation_leaves_cached_runs_in_place(monkeypatch):
+    at = _app(duration_min=8)
+    at.button(key="generate").click().run()
+    good = _shown_runs(at)[""]
+    entries = len(app_view.run_cache())
+
+    def boom(*a, **k):
+        raise RuntimeError("simulator down")
+
+    monkeypatch.setattr(run_module, "simulate_plan", boom)
+    for seed in (101, 102, 103, 104, 105):  # more failures than the cache has entries
+        at.number_input(key="seed").set_value(seed)
+        at.button(key="generate").click().run()
+        assert len(at.error) == 1
+    assert len(app_view.run_cache()) == entries
+    at.number_input(key="seed").set_value(0)
+    at.button(key="generate").click().run()  # served from the cache: simulate_plan would raise
+    assert not at.error and _shown_runs(at)[""] is good
+
+
+def test_single_run_cap_is_checked_before_simulating(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "2")
+    simulated = []
+    monkeypatch.setattr(run_module, "simulate_plan", lambda *a, **k: simulated.append(a))
+    at = _app(duration_min=8)
+    at.number_input(key="seed").set_value(77)
+    at.button(key="generate").click().run()
+    assert len(at.error) == 1 and "csgen generate" in at.error[0].value and simulated == []

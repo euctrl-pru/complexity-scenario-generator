@@ -42,7 +42,7 @@ SCRIPT = textwrap.dedent("""
                       "traj_mb": run.trajectories.memory_usage(deep=True).sum() / 2**20,
                       "interactions_mb": run.interactions.memory_usage(deep=True).sum() / 2**20,
                       "points_mb": points.memory_usage(deep=True).sum() / 2**20,
-                      "aircraft": summary["aircraft"], "peak_simultaneous": summary["peak_simultaneous"],
+                      "aircraft": summary["aircraft"], "peak_in_airspace": summary["peak_in_airspace"],
                       "paths": len(paths), "positions": len(positions), "zip_mb": len(zipped) / 2**20,
                       "sim_s": t_sim, "wall_s": wall, "peak_rss_mb": rss_mb}))
 """)

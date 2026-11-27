@@ -11,13 +11,84 @@ import pandas as pd
 import yaml
 
 from csgen import geo
+from csgen.metrics import peak_in_airspace
 
 if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module free of it
     from csgen.config import ScenarioConfig
     from csgen.model import Airspace, BlockedArea, Hotspot, Plan
-    from csgen.run import Pair, Run
+    from csgen.run import Run
 
 T = TypeVar("T")
+
+
+class RunCache:
+    """The page's process-wide run cache: at most `max_entries` values, each kept `ttl_s` after it was stored,
+    least recently used evicted first. Thread-safe.
+
+    Sessions keep only keys and look values up with `get`, which never creates an entry: once a value is
+    evicted or expired nothing holds it, so resident runs are bounded by the cache alone. A failed generation
+    stores nothing.
+    """
+
+    def __init__(self, max_entries: int = 4, ttl_s: float = 1800.0, clock: Callable[[], float] | None = None):
+        import threading
+        import time
+
+        self.max_entries, self.ttl_s = max_entries, ttl_s
+        self._clock = clock or time.monotonic
+        self._items: dict = {}  # key -> (stored at, value), least recently used first
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        """The value stored under `key`, or None if it was never stored, was evicted or has expired."""
+        with self._lock:
+            self._expire()
+            item = self._items.pop(key, None)
+            if item is None:
+                return None
+            self._items[key] = item  # now the most recently used
+            return item[1]
+
+    def put(self, key, value) -> None:
+        with self._lock:
+            self._items.pop(key, None)
+            self._items[key] = (self._clock(), value)
+            self._expire()
+            while len(self._items) > self.max_entries:
+                self._items.pop(next(iter(self._items)))
+
+    def evict(self, key) -> None:
+        with self._lock:
+            self._items.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            self._expire()
+            return len(self._items)
+
+    def _expire(self) -> None:
+        now = self._clock()
+        for key in [k for k, (t, _) in self._items.items() if now - t > self.ttl_s]:
+            del self._items[key]
+
+
+_RUN_CACHE: RunCache | None = None
+
+
+def run_cache(max_entries: int | None = None, ttl_s: float | None = None) -> RunCache:
+    """The process-wide `RunCache` (created on the first call); given limits replace its current ones."""
+    global _RUN_CACHE
+    if _RUN_CACHE is None:
+        _RUN_CACHE = RunCache()
+    if max_entries is not None:
+        _RUN_CACHE.max_entries = max_entries
+    if ttl_s is not None:
+        _RUN_CACHE.ttl_s = ttl_s
+    return _RUN_CACHE
 
 
 # The page's results. Defined here, not in the page script: the script is re-run on every interaction, and a
@@ -29,13 +100,6 @@ class Generated(NamedTuple):
     points: pd.DataFrame  # track_points(run.trajectories)
     summary: dict
 
-
-class GeneratedPair(NamedTuple):
-    """A matched pair: each variant's cached `Generated` and the match report. Read-only, like `Generated`."""
-
-    pair: Pair  # the variants' runs, for the zip
-    views: dict[str, Generated]
-    match: dict  # csgen.run.match_report
 
 PATH_EVERY_S = 30
 HOTSPOT_TABLE_COLUMNS = ["id", "drivers", "FL band", "start", "end", "intensity", "aircraft"]
@@ -346,12 +410,12 @@ def _pairs(conflicts: pd.DataFrame, kind: str) -> int:
 
 
 def summary(run: Run) -> dict:
-    """Aircraft flown, peak simultaneous, interaction samples, conflict and LoS pairs, warnings."""
+    """Aircraft flown, peak simultaneous inside the airspace (a pair's `peak_count`), interaction samples,
+    conflict and LoS pairs, warnings."""
     traj = run.trajectories
-    peak = int(traj.groupby("timestamp")["callsign"].nunique().max()) if len(traj) else 0
     return {
         "aircraft": int(traj["callsign"].nunique()),
-        "peak_simultaneous": peak,
+        "peak_in_airspace": peak_in_airspace(traj, run.plan.airspace.polygon),
         "interactions": len(run.interactions),
         "conflicts": _pairs(run.conflicts, "conflict"),
         "los": _pairs(run.conflicts, "los"),

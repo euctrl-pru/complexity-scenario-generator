@@ -74,7 +74,8 @@ def hosted_cap() -> Cap | None:
     )
 
 
-def _check_cap(plan: Plan, cap: Cap | None, variant: str | None = None) -> None:
+def check_cap(plan: Plan, cap: Cap | None, variant: str | None = None) -> None:
+    """CapExceeded (naming `variant`, if given) when the plan exceeds the cap; nothing without a cap."""
     if cap is None:
         return
     peak = planned_peak(plan)
@@ -83,7 +84,8 @@ def _check_cap(plan: Plan, cap: Cap | None, variant: str | None = None) -> None:
         raise CapExceeded(peak, duration_h, cap, variant)
 
 
-def _simulate(cfg: ScenarioConfig, plan: Plan, progress: Callable[[float], None] | None) -> Run:
+def simulate_plan(cfg: ScenarioConfig, plan: Plan, progress: Callable[[float], None] | None = None) -> Run:
+    """Simulate an already composed plan of `cfg` (`compose(cfg)`) and derive the run's metrics and checks."""
     result = sim.simulate(plan, progress=progress)
     return Run(
         config=cfg, plan=plan, scn=to_scn(plan),
@@ -97,8 +99,8 @@ def generate(cfg: ScenarioConfig, *, cap: Cap | None = None, progress: Callable[
     if cfg.variants is not None:
         raise ConfigError("variants: this config is a matched pair; generate it with generate_pair")
     plan = compose(cfg)
-    _check_cap(plan, cap)
-    return _simulate(cfg, plan, progress)
+    check_cap(plan, cap)
+    return simulate_plan(cfg, plan, progress)
 
 
 def pair_plans(cfg: ScenarioConfig, cap: Cap | None = None) -> tuple[dict[str, ScenarioConfig], dict[str, Plan]]:
@@ -108,7 +110,7 @@ def pair_plans(cfg: ScenarioConfig, cap: Cap | None = None) -> tuple[dict[str, S
     configs = {key: variant_config(cfg, key) for key in cfg.variants}
     plans = {key: compose(c) for key, c in configs.items()}
     for key, plan in plans.items():
-        _check_cap(plan, cap, key)
+        check_cap(plan, cap, key)
     return configs, plans
 
 
@@ -132,7 +134,7 @@ def generate_pair(cfg: ScenarioConfig, *, cap: Cap | None = None,
     n = len(plans)
     for i, (key, plan) in enumerate(plans.items()):
         step = None if progress is None else (lambda f, i=i: progress((i + f) / n))
-        runs[key] = _simulate(configs[key], plan, step)
+        runs[key] = simulate_plan(configs[key], plan, step)
     return Pair(cfg, runs)
 
 

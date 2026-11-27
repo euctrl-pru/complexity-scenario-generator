@@ -21,6 +21,7 @@ from csgen import app_style as sty
 from csgen import app_view
 from csgen import run as csrun
 from csgen.bundle import zip_bundle
+from csgen.compose import compose
 from csgen.config import ConfigError, list_presets, load_config, load_preset, variant_config, with_overrides
 from csgen.model import Airspace
 from csgen.sim import SimError
@@ -43,39 +44,45 @@ def _generation_lock() -> threading.Lock:
     return threading.Lock()
 
 
-# cache_resource holds the object itself (no pickled copy); sessions keep a reference to the same object.
-# The cached unit is one run: a pair is two entries (one per variant), so the hosted limit of two entries
-# bounds resident runs at two whether they are two single runs or one pair (~260 MB for two cap-sized runs).
-@st.cache_resource(max_entries=2 if csrun.hosted_cap() else 4, ttl=timedelta(minutes=30), show_spinner=False)
-def _entry(yaml_text: str, cap: tuple[int, float] | None) -> dict:
-    """The cache entry of one resolved YAML and cap: a holder `_generate` fills once with the `Generated`.
-
-    The run is generated outside this cached function on purpose: Streamlit replays the elements a cached
-    function drew (here the first session's progress bar) on every later hit, which fails in any other run
-    of the page (CacheReplayClosureError).
-    """
-    return {}
+# The run cache: process-wide, bounded (2 entries hosted, ~260 MB for two cap-sized runs), each entry dropped
+# 30 minutes after it was stored. The cached unit is one run, so a pair takes two entries. Sessions keep only
+# the cache keys of what they show (see `_shown`), never the runs: once an entry is evicted nothing holds its
+# run, and a session showing it gets the "no longer in memory" state.
+CACHE_MAX_ENTRIES = 2 if csrun.hosted_cap() else 4
+CACHE_TTL_S = 30 * 60
 
 
-def _generate(yaml_text: str, cap: tuple[int, float] | None, progress=None, on_wait=None) -> app_view.Generated:
-    """The cached run of the resolved YAML and cap, generated on the first request.
+def _cache() -> app_view.RunCache:
+    return app_view.run_cache(max_entries=CACHE_MAX_ENTRIES, ttl_s=CACHE_TTL_S)
 
-    Generation happens under the process-wide lock: one at a time bounds peak memory, and minisky's
-    process-wide stdout/stderr redirect cannot interleave between sessions. A failed generation leaves the
-    entry empty.
-    """
-    entry = _entry(yaml_text, cap)
-    if "generated" in entry:
-        return entry["generated"]
+
+def _cap_key(cap: csrun.Cap | None) -> tuple[int, float] | None:
+    return (cap.max_simultaneous, cap.max_duration_h) if cap else None
+
+
+def _generate(cfg, cap: csrun.Cap | None, plan=None, progress=None, on_wait=None) -> tuple[tuple, app_view.Generated]:
+    """(cache key, cached run) of the resolved config and cap, generated on a miss from `plan` (composed and
+    checked against the cap here when not given). Generation happens under the process-wide lock: one at a
+    time bounds peak memory, and minisky's process-wide stdout/stderr redirect cannot interleave between
+    sessions. Only a successful generation is stored."""
+    key = (app_view.config_yaml(cfg), _cap_key(cap))
+    found = _cache().get(key)
+    if found is not None:
+        return key, found
+    if plan is None:  # the cap is checked before waiting for the lock or simulating
+        plan = compose(cfg)
+        csrun.check_cap(plan, cap)
 
     def fill() -> app_view.Generated:
-        if "generated" not in entry:  # another session may have filled it while this one waited
-            run = csrun.generate(load_config(yaml_text), cap=csrun.Cap(*cap) if cap else None, progress=progress)
-            entry["generated"] = app_view.Generated(run, app_view.track_points(run.trajectories),
-                                                    app_view.summary(run))
-        return entry["generated"]
+        again = _cache().get(key)  # another session may have generated it while this one waited
+        if again is not None:
+            return again
+        run = csrun.simulate_plan(cfg, plan, progress)
+        generated = app_view.Generated(run, app_view.track_points(run.trajectories), app_view.summary(run))
+        _cache().put(key, generated)
+        return generated
 
-    return app_view.exclusive(_generation_lock(), fill, on_wait=on_wait)
+    return key, app_view.exclusive(_generation_lock(), fill, on_wait=on_wait)
 
 
 def _reset_controls(preset_name: str) -> None:
@@ -88,7 +95,7 @@ def _reset_controls(preset_name: str) -> None:
 
 
 def _on_preset_change() -> None:
-    st.session_state.pop("generated", None)  # an old map must not sit beside a new preset's controls
+    st.session_state.pop("shown", None)  # an old map must not sit beside a new preset's controls
     _reset_controls(st.session_state["preset"])
 
 
@@ -233,27 +240,26 @@ with st.sidebar:
     clicked = st.button("Generate", key="generate", type="primary", width="stretch") or autorun
 
 # ---------------------------------------------------------------- generate
-def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> app_view.GeneratedPair:
-    """Each variant through the run cache, one after another; every variant is checked against the cap
-    before either is simulated (CapExceeded names the variant)."""
-    csrun.pair_plans(cfg, cap)
-    keys = list(cfg.variants)
-    views = {}
-    for i, key in enumerate(keys):
-        views[key] = _generate(
-            app_view.config_yaml(variant_config(cfg, key)),
-            (cap.max_simultaneous, cap.max_duration_h) if cap else None,
+def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
+    """Each variant through the run cache, one after another; every variant is composed and checked against the
+    cap before either is simulated (CapExceeded names the variant). Returns what the session shows."""
+    configs, plans = csrun.pair_plans(cfg, cap)
+    keys, runs = {}, {}
+    for i, key in enumerate(configs):
+        n = len(configs)
+        keys[key], generated = _generate(
+            configs[key], cap, plans[key],
             progress=lambda f, i=i, key=key: bar.progress(
-                min(max((i + f) / len(keys), 0.0), 1.0), text=f"Simulating variant {key}… {(i + f) / len(keys):.0%}"),
-            on_wait=lambda: bar.progress(i / len(keys), text="Another scenario is being generated, waiting…"),
+                min(max((i + f) / n, 0.0), 1.0), text=f"Simulating variant {key}… {(i + f) / n:.0%}"),
+            on_wait=lambda: bar.progress(i / n, text="Another scenario is being generated, waiting…"),
         )
-    pair = csrun.Pair(cfg, {key: g.run for key, g in views.items()})
-    return app_view.GeneratedPair(pair, views, csrun.match_report(pair, cfg.match))
+        runs[key] = generated.run
+    return {"keys": keys, "config": cfg, "match": csrun.match_report(runs, cfg.match)}
 
 
 readout_slot = st.empty()
 if clicked:
-    st.session_state.pop("generated", None)
+    st.session_state.pop("shown", None)
     edited = st.session_state["yaml"] != app_view.config_yaml(preset)
     name, seed = preset.name, int(st.session_state["seed"])
     bar = st.progress(0.0, text="Simulating…")
@@ -267,14 +273,14 @@ if clicked:
         )
         cap = csrun.hosted_cap()
         if cfg.variants is not None:
-            result = _generate_pair(cfg, cap, bar)
+            shown = _generate_pair(cfg, cap, bar)
         else:
-            result = _generate(
-                app_view.config_yaml(cfg),
-                (cap.max_simultaneous, cap.max_duration_h) if cap else None,
+            key, _ = _generate(
+                cfg, cap,
                 progress=lambda f: bar.progress(min(max(f, 0.0), 1.0), text=f"Simulating… {f:.0%}"),
                 on_wait=lambda: bar.progress(0.0, text="Another scenario is being generated, waiting…"),
             )
+            shown = {"keys": {"": key}, "config": None, "match": None}
     except ConfigError as exc:
         st.error(f"Invalid configuration: {exc}")
     except csrun.CapExceeded as exc:
@@ -285,10 +291,9 @@ if clicked:
     except Exception as exc:  # last resort: never show a traceback for editor input
         st.error(f"Generation failed ({type(exc).__name__}): {exc}")
     else:
-        st.session_state["generated"] = result
-        plan = (next(iter(result.views.values())) if isinstance(result, app_view.GeneratedPair) else result).run.plan
-        st.session_state["t_min"] = int(plan.duration_s // 120)
-        st.session_state["fl_range"] = (plan.airspace.fl_min, plan.airspace.fl_max)
+        st.session_state["shown"] = shown
+        st.session_state["t_min"] = int(cfg.duration_min // 2)
+        st.session_state["fl_range"] = (cfg.airspace.fl_min, cfg.airspace.fl_max)
     finally:
         bar.empty()
 
@@ -351,15 +356,16 @@ def _hotspots_and_checks(run, title_prefix: str = "", stacked: bool = False) -> 
 
 def _run_tiles(s: dict, wide: bool = False) -> str:
     return sty.stat_tiles(
-        [("Aircraft", s["aircraft"]), ("Peak", s["peak_simultaneous"]), ("Interactions", s["interactions"]),
+        [("Aircraft", s["aircraft"]), ("Peak", s["peak_in_airspace"]), ("Interactions", s["interactions"]),
          ("Conflicts", s["conflicts"]), ("LoS", s["los"]), ("Warnings", s["warnings"])],
         alert=frozenset({"LoS", "Warnings"}), wide=wide)
 
 
-def _download(obj, cfg) -> None:
-    # The zip is built only when the user clicks (a callable is run on demand by Streamlit), never kept here.
+def _download(shown: dict, cfg) -> None:
+    # The zip is built only when the user clicks (a callable is run on demand by Streamlit), from the cache:
+    # the callable holds the cache keys, not the runs.
     st.sidebar.download_button(
-        "Download scenario (.zip)", data=functools.partial(zip_bundle, obj),
+        "Download scenario (.zip)", data=functools.partial(_zip, shown["keys"], shown["config"]),
         file_name=f"{cfg.name}-seed{cfg.seed}.zip",
         mime="application/zip", key="download", on_click="ignore", width="stretch",
     )
@@ -376,24 +382,46 @@ def _airspace_of(cfg) -> Airspace:
     return Airspace.rectangle(a.center, a.width_nm, a.height_nm, a.fl_min, a.fl_max)
 
 
-# ---------------------------------------------------------------- empty state
-generated: app_view.Generated | app_view.GeneratedPair | None = st.session_state.get("generated")
-if generated is None:  # the preset's airspace (one scope, or one per variant) and a prompt
-    a = preset.airspace
-    airspace = _airspace_of(preset)
-    parts = (("Variants", ", ".join(preset.variants)) if preset.variants is not None
-             else ("Blocks", str(len(preset.blocks))))
-    readout_slot.html(sty.readout(preset.name, [
+# ---------------------------------------------------------------- empty and expired states
+def _shown_config(shown: dict):
+    """The config of what the session shows: the pair's, or the single run's (from its cache key)."""
+    return shown["config"] if shown["config"] is not None else load_config(shown["keys"][""][0])
+
+
+def _placeholder(cfg, message: str, live: bool) -> None:
+    """The config's airspace (one scope, or one per variant) with `message` on it, and its readout."""
+    a = cfg.airspace
+    airspace = _airspace_of(cfg)
+    parts = (("Variants", ", ".join(cfg.variants)) if cfg.variants is not None
+             else ("Blocks", str(len(cfg.blocks))))
+    readout_slot.html(sty.readout(cfg.name, [
         ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"), parts],
-        live=False))
-    if preset.variants is None:
-        _map(airspace, [_message_layer(airspace, "PRESS GENERATE TO SIMULATE")])
+        live=live))
+    if cfg.variants is None:
+        _map(airspace, [_message_layer(airspace, message)])
     else:
-        captions = app_view.variant_captions(preset)
-        for col, key in zip(st.columns(len(preset.variants), gap="small"), preset.variants):
+        captions = app_view.variant_captions(cfg)
+        for col, key in zip(st.columns(len(cfg.variants), gap="small"), cfg.variants):
             with col:
                 st.html(sty.variant_heading(key, captions[key]))
-                _map(airspace, [_message_layer(airspace, "PRESS GENERATE")], key)
+                _map(airspace, [_message_layer(airspace, message)], key)
+
+
+def _zip(keys: dict, pair_config) -> bytes:
+    """The bundle zip, built on click from the cache (the download button keeps only the keys)."""
+    views = {k: _cache().get(key) for k, key in keys.items()}
+    if any(v is None for v in views.values()):
+        raise RuntimeError("This run is no longer in memory: press Generate to recreate it.")
+    if pair_config is None:
+        return zip_bundle(views[""].run)
+    return zip_bundle(csrun.Pair(pair_config, {k: v.run for k, v in views.items()}))
+
+
+shown: dict | None = st.session_state.get("shown")
+views = None if shown is None else {k: _cache().get(key) for k, key in shown["keys"].items()}
+if shown is None:  # the preset's airspace (one scope, or one per variant) and a prompt
+    message = "PRESS GENERATE TO SIMULATE" if preset.variants is None else "PRESS GENERATE"
+    _placeholder(preset, message, live=False)
     with st.container(key="empty_prompt"):
         what = ("both variants of the pair fly in minisky, side by side under one clock, and the match "
                 "report compares them" if preset.variants is not None else
@@ -401,18 +429,24 @@ if generated is None:  # the preset's airspace (one scope, or one per variant) a
         st.html('<div class="cs-muted">Pick a preset in the rail, tune intensity, seed and duration, then '
                 f'press <b>Generate</b>: {what}.</div>')
     st.stop()
+if any(v is None for v in views.values()):  # evicted from the run cache, or expired
+    _placeholder(_shown_config(shown), "NO LONGER IN MEMORY", live=False)
+    with st.container(key="expired"):
+        st.html('<div class="cs-muted">This run is no longer in memory: press <b>Generate</b> to recreate '
+                'it.</div>')
+    st.stop()
 
 t_min = int(st.session_state.get("t_min", 0))
 
 # ---------------------------------------------------------------- results: a matched pair
-if isinstance(generated, app_view.GeneratedPair):
-    cfg = generated.pair.config
-    first = next(iter(generated.views.values())).run.plan
+if shown["config"] is not None:
+    cfg = shown["config"]
+    first = next(iter(views.values())).run.plan
     fl_range = tuple(st.session_state.get("fl_range", (first.airspace.fl_min, first.airspace.fl_max)))
     captions = app_view.variant_captions(cfg)
     in_view = {}
-    columns = st.columns(len(generated.views), gap="small")
-    for col, (key, view) in zip(columns, generated.views.items()):
+    columns = st.columns(len(views), gap="small")
+    for col, (key, view) in zip(columns, views.items()):
         with col:
             st.html(sty.variant_heading(key, captions[key]))
             in_view[key] = _scope(view, t_min, fl_range, key)
@@ -424,21 +458,21 @@ if isinstance(generated, app_view.GeneratedPair):
         ("Match", app_view.MATCH_LABELS[cfg.match]), *([("Wind", wind)] if wind else []),
         ("In view", " · ".join(f"{k.upper()} {n}" for k, n in in_view.items()) + " ac")],
         live=True, now=_clock(first, t_min)))
-    _timeline_and_sliders(app_view.pair_timeline_frame({k: v.run.plan for k, v in generated.views.items()}),
-                          first, t_min)
-    for col, (key, view) in zip(st.columns(len(generated.views), gap="large"), generated.views.items()):
+    _timeline_and_sliders(app_view.pair_timeline_frame({k: v.run.plan for k, v in views.items()}), first, t_min)
+    for col, (key, view) in zip(st.columns(len(views), gap="large"), views.items()):
         with col:
             _hotspots_and_checks(view.run, f"{key.upper()} · ", stacked=True)
     with st.sidebar:
-        report = generated.match
+        report = shown["match"]
         st.html(sty.section(f"Match · {app_view.MATCH_LABELS[report['quantity']]}"))
         with st.container(key="match"):
             st.html(sty.stat_tiles(app_view.match_tiles(report), wide=True))
-        _download(generated.pair, cfg)
-        _legend([v.run.plan for v in generated.views.values()])
+        _download(shown, cfg)
+        _legend([v.run.plan for v in views.values()])
     st.stop()
 
 # ---------------------------------------------------------------- results: one run
+generated = views[""]
 run = generated.run
 plan = run.plan
 fl_range = tuple(st.session_state.get("fl_range", (plan.airspace.fl_min, plan.airspace.fl_max)))
@@ -454,5 +488,5 @@ with st.sidebar:
     st.html(sty.section("Run"))
     with st.container(key="stats"):
         st.html(_run_tiles(generated.summary))
-    _download(run, run.config)
+    _download(shown, run.config)
     _legend([plan])
