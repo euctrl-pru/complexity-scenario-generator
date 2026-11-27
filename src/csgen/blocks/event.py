@@ -103,7 +103,8 @@ def build_event(cfg: EventConfig, ctx: Ctx) -> BlockOutput:
     radius = max(cfg.radius_nm, dist / 2.0 + PAIR_MARGIN_NM)
     lat, lon = geo.to_latlon(ctx.airspace.center, *mid)
     hotspot = Hotspot(
-        id=cfg.id, block_id=cfg.id, drivers=["event"], polygon=geo.disc(lat, lon, radius),
+        id=cfg.id, block_id=cfg.id, drivers=["event"],
+        polygon=geo.disc(lat, lon, radius).intersection(ctx.airspace.polygon),
         fl_min=cfg.to_fl, fl_max=cfg.from_fl,
         t_start=max(0.0, t_start - HOTSPOT_TIME_MARGIN_S),
         t_end=min(ctx.duration_s, t_end + HOTSPOT_TIME_MARGIN_S),

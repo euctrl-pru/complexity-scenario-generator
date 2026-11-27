@@ -15,14 +15,14 @@ import numpy as np
 from pydantic import Field
 
 from csgen import geo
-from csgen.blocks.common import HOTSPOT_FL_MARGIN
+from csgen.blocks.common import HOTSPOT_FL_MARGIN, INTERACTION_HALF_RANGE_NM
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, ref_times, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
     BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import Hotspot, RoutePoint
-from csgen.timing import route_times
+from csgen.timing import groundspeed_kt, route_times
 
 HOLD_OFFSET_NM = 4.0  # racetrack width: the outbound leg lies this far right of the inbound leg
 TURN_RADIUS_NM = HOLD_OFFSET_NM / 2.0
@@ -31,6 +31,7 @@ PASSING_MACH = 0.78
 # the other on the shared inbound and exit legs. The top of the stack arrives first: at one CAS a higher
 # aircraft is faster, so the gaps on those legs grow instead of closing.
 ARRIVAL_GAP_S = 60.0
+INTERACTION_NM = 2.0 * INTERACTION_HALF_RANGE_NM  # the 20 NM interaction distance of `metrics.interactions`
 
 
 @register_block
@@ -150,10 +151,14 @@ def build_hold(cfg: HoldConfig, ctx: Ctx) -> BlockOutput:
     # The stack's levels, down to the passing stream's: its interactions with the stack are designed.
     low = min(fls + ([cfg.passing_fl] if cfg.passing_fl is not None else []))
     lat, lon = geo.to_latlon(ctx.airspace.center, *cfg.at)
+    # From the first aircraft coming within the interaction distance of the fix until the last one is that
+    # far away again: on their way in and out the holders interact with traffic at the fix.
+    lead = INTERACTION_NM / groundspeed_kt(cfg.bottom_fl, None, cfg.cas_kt, ctx.wind, cfg.inbound_track) * 3600.0
     hotspot = Hotspot(
-        id=cfg.id, block_id=cfg.id, drivers=["hold"], polygon=geo.disc(lat, lon, radius),
+        id=cfg.id, block_id=cfg.id, drivers=["hold"],
+        polygon=geo.disc(lat, lon, radius).intersection(ctx.airspace.polygon),
         fl_min=low - HOTSPOT_FL_MARGIN, fl_max=max(fls) + HOTSPOT_FL_MARGIN,
-        t_start=max(0.0, t_first), t_end=min(ctx.duration_s, t_last),
+        t_start=max(0.0, t_first - lead), t_end=min(ctx.duration_s, t_last + lead),
         intensity=effective_intensity(ctx.cfg, cfg), params=params,
         callsigns=[f.callsign for f in flights],
     )

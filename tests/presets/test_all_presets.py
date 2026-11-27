@@ -16,7 +16,9 @@ from csgen.bundle import write_bundle
 from csgen.compose import compose
 from csgen.config import list_presets, load_preset, variant_config, with_overrides
 from csgen.model import DRIVERS
-from csgen.run import Cap, Run, generate, generate_pair
+from csgen.run import generate, generate_pair
+
+from .conftest import default_runs, unlabelled
 
 EXPECTED = {"calm_baseline", "dense_ordered", "crossing_flows", "merge_point", "opposite_flows", "vertical_mix",
             "speed_mix", "disordered", "avoidance", "composite", "climb_through_crossing", "arrival_funnel",
@@ -30,6 +32,17 @@ WARNS_BY_DESIGN = {
     "sudden_closure": "planned inside the area (or at its edge) when it becomes active keep their route",
 }
 
+# Presets where classified interactions (horizontal, vertical or speed) occur inside the airspace but outside
+# every hotspot BY DESIGN, with the reason. Every other preset must have none at its defaults.
+UNLABELLED_BY_DESIGN = {
+    "wrong_level": "the base traffic is two opposite streams on one line at adjacent levels (FL350 east, FL360 "
+                   "west): they pass 1000 ft apart all run long, which is the ordinary picture the wrong-level "
+                   "flights are set against; only the wrong-level flights' corridor is labelled, while they fly",
+    "sudden_closure": "aircraft already inside the area when it closes keep their route (the preset's by-design "
+                      "warning); a pair with one of them can have its midpoint inside the closed area, which is "
+                      "the hole of the ring label",
+}
+
 
 def _configs(name: str):
     """The preset's single-run configs: itself, or one per variant of a matched pair."""
@@ -37,14 +50,6 @@ def _configs(name: str):
     if cfg.variants is None:
         return {"": cfg}
     return {key: variant_config(cfg, key) for key in cfg.variants}
-
-
-def _default_runs(name: str) -> dict[str, Run]:
-    """The preset's run (or pair) at its own defaults under the hosted cap."""
-    cfg = load_preset(name)
-    if cfg.variants is None:
-        return {"": generate(cfg, cap=Cap())}
-    return dict(generate_pair(cfg, cap=Cap()))
 
 
 def test_all_spec_presets_exist():
@@ -67,7 +72,7 @@ def test_preset_contract(name):
 @pytest.mark.slow
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_preset_runs_under_hosted_cap_at_defaults(name):
-    runs = _default_runs(name)  # raises CapExceeded if any run exceeds the hosted cap; one run checks both
+    runs = default_runs(name)  # raises CapExceeded if any run exceeds the hosted cap; one run checks both
     allowed = WARNS_BY_DESIGN.get(name)
     for key, run in runs.items():
         assert run.plan.duration_s == load_preset(name).duration_min * 60
@@ -117,3 +122,20 @@ def test_preset_runs_with_conflict_resolution(name):
     for key, run in runs.items():
         states = run.trajectories[["latitude", "longitude", "altitude", "groundspeed", "track"]].to_numpy(float)
         assert len(states) and np.isfinite(states).all(), key
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_no_classified_interaction_outside_the_labels_at_defaults(name):
+    """At its default duration and intensity a preset has no horizontal, vertical or speed interaction inside
+    the airspace and outside all its (non-wind) hotspots, unless it is in UNLABELLED_BY_DESIGN."""
+    rows = 0
+    for key, run in default_runs(name).items():
+        out = unlabelled(run)
+        classified = out[out["horizontal"] | out["vertical"] | out["speed"]]
+        rows += len(classified)
+        if name not in UNLABELLED_BY_DESIGN:
+            assert len(classified) == 0, (key, classified.head(10).to_string())
+        assert not out["los"].any(), key  # and no loss of separation outside the labels, for every preset
+    if name in UNLABELLED_BY_DESIGN:
+        assert rows > 0, "no longer needs its entry in UNLABELLED_BY_DESIGN"

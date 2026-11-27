@@ -9,7 +9,7 @@ import pandas as pd
 from shapely import contains_xy
 
 from csgen.config import load_preset, with_overrides
-from csgen.run import Run, generate
+from csgen.run import Cap, Run, generate, generate_pair
 
 
 @lru_cache(maxsize=None)
@@ -17,6 +17,16 @@ def run_preset(name: str, intensity: float | None = None, duration_min: float = 
     """Generate a preset once per argument tuple for the whole test session."""
     cfg = with_overrides(load_preset(name), seed=seed, intensity=intensity, duration_min=duration_min)
     return generate(cfg)
+
+
+@lru_cache(maxsize=None)
+def default_runs(name: str) -> dict[str, Run]:
+    """The preset's run ('' -> run), or its pair's runs by variant, at its own defaults under the hosted cap
+    (CapExceeded if it does not fit). Generated once for the whole test session."""
+    cfg = load_preset(name)
+    if cfg.variants is None:
+        return {"": generate(cfg, cap=Cap())}
+    return dict(generate_pair(cfg, cap=Cap()))
 
 
 def _seconds(run: Run, df: pd.DataFrame) -> np.ndarray:
@@ -58,3 +68,10 @@ def outside(run: Run, margin_nm: float = 0.0) -> pd.DataFrame:
             continue
         mask |= _mask(run, h, margin_nm)
     return run.interactions[~mask]
+
+
+def unlabelled(run: Run) -> pd.DataFrame:
+    """Interactions inside the airspace polygon and inside no hotspot: what the labels do not account for
+    (routes run in and out 20 NM beyond the boundary, which is not scored)."""
+    df = outside(run)
+    return df[np.asarray(contains_xy(run.plan.airspace.polygon, df["longitude"].to_numpy(), df["latitude"].to_numpy()))]

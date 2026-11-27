@@ -162,9 +162,13 @@ def test_hold_hotspot_spans_first_arrival_to_last_departure():
     (h,) = plan.hotspots
     holders = _holders(plan)
     times = [_fix_times(f) for f in holders]
-    # (within 2 s: the warm-started flights are re-planned from their position at t=0)
-    assert h.t_start == pytest.approx(min(t[0] for t in times), abs=2) and h.t_start == 300
-    assert h.t_end == pytest.approx(max(t[-1] for t in times), abs=2)
+    # From 20 NM (the interaction distance) before the first arrival at the fix to 20 NM after the last
+    # departure, at the bottom level's groundspeed: holders on their way in and out interact with traffic at
+    # the fix. (Within 2 s: the warm-started flights are re-planned from their position at t=0.)
+    lead = 20.0 / timing.groundspeed_kt(310, None, 230) * 3600
+    assert 180 < lead < 200
+    assert h.t_start == pytest.approx(min(t[0] for t in times) - lead, abs=2)
+    assert h.t_end == pytest.approx(max(t[-1] for t in times) + lead, abs=2)
     # the stack's levels and the passing stream's, +-10 FL
     assert h.drivers == ["hold"] and (h.fl_min, h.fl_max) == (280, 370)
     assert set(h.callsigns) == {f.callsign for f in plan.flights}
