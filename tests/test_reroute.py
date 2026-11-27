@@ -188,10 +188,10 @@ def test_block_hotspot_loses_flights_no_longer_passing_it():
     crossing = {"type": "crossing", "id": "x", "at": [0, 0], "rate_per_h": 12}
     plan = compose(cfg_with([crossing], [{"id": "a", "center": [0, 0], "radius_nm": 20}]))
     x, a = plan.hotspots
-    # the two flights planned at the crossing point at t=0 are inside the area and keep their route; the second
-    # would be created on top of the first and is not created
+    # the first pair, created at t=0 on its way to the crossing point 5 NM ahead, is inside the area and keeps
+    # its route
     assert x.id == "x" and sorted(x.callsigns) == sorted(f.callsign for f in plan.flights if f.planned_route is None)
-    assert len(x.callsigns) == 1 and x.params["n_dropped_at_creation"] == 1
+    assert len(x.callsigns) == 2 and "n_dropped_at_creation" not in x.params
     assert x.params["n_rerouted_out"] == len(a.callsigns)
     assert plan.warnings[0].startswith("a: 2 flight(s) planned inside the area")
 
@@ -212,11 +212,15 @@ def test_wind_keeps_crossing_meeting_point():
     assert (wind.direction_deg, wind.speed_kt) == (270, 80)
     at = geo.to_latlon(CENTER, 20, -10)
     (h_x, h_w) = plan.hotspots
-    t_ref = np.arange(0, 3600, 300)  # 12/h, evenly spaced: both streams pass `at` at these times
+    # 12/h, evenly spaced: both streams pass `at` every 300 s, from the first meeting on (some 30 s into the run)
+    passes = []
     for f in plan.flights:
-        planned = [timing.position_at(f, t, wind) for t in t_ref]
-        best = min(geo.distance_nm(p[0], p[1], *at) for p in planned if p is not None)
-        assert best < 1.0, f.callsign
+        ts = np.arange(max(f.t_entry, 0.0), timing.t_end(f, wind), 5.0)
+        dist = [geo.distance_nm(*timing.position_at(f, t, wind)[:2], *at) for t in ts]
+        assert min(dist) < 1.0, f.callsign
+        passes.append(ts[int(np.argmin(dist))])
+    phase = np.array(passes) % 300.0
+    assert phase.max() - phase.min() <= 10.0 and 20.0 < phase.mean() < 60.0
     assert h_w.id == "wind" and h_w.drivers == ["wind"] and h_w.polygon.equals(plan.airspace.polygon)
     assert (h_w.fl_min, h_w.fl_max, h_w.t_start, h_w.t_end) == (245, 410, 0, 3600)
     assert any(c.startswith("WIND ") and c.endswith(" 270 80KT") for _, c in to_commands(plan))

@@ -49,7 +49,7 @@ def test_app_generates_default_preset():
     assert not at.error
     assert _results_shown(at)
     assert at.slider(key="t_min").max == 15
-    assert any("not created" in i.value for i in at.info)  # compose's note, under the checks
+    assert not at.info and not at.warning  # no notes, no warnings
     # moving the time slider redraws without re-simulating and without errors
     at.slider(key="t_min").set_value(3).run()
     assert not at.exception and _results_shown(at)
@@ -407,3 +407,14 @@ def test_single_run_cap_is_checked_before_simulating(monkeypatch):
     at.number_input(key="seed").set_value(77)
     at.button(key="generate").click().run()
     assert len(at.error) == 1 and "csgen generate" in at.error[0].value and simulated == []
+
+
+def test_notes_are_shown_under_the_checks():
+    from test_cli import STACKED
+
+    at = _app()
+    at.text_area(key="yaml").set_value(STACKED)
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error and _results_shown(at)
+    assert any("3 flight(s) not created" in i.value for i in at.info)  # compose's note
+    assert any("two: 3 of its 3 flights were not created" in w.value for w in at.warning)

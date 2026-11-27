@@ -9,12 +9,12 @@ from typing import Callable
 
 import numpy as np
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
 from csgen.check import planned_conflicts
-from csgen.timing import levels_at, positions_at, t_end
+from csgen.timing import leg_times, levels_at, positions_at, t_end
 from csgen.reroute import (
     RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots, rejoin_time,
 )
@@ -187,46 +187,94 @@ def _apply_areas(cfg: ScenarioConfig, airspace: Airspace, areas: list[BlockedAre
 
 CREATION_SEP_NM = 5.0
 CREATION_SEP_FL = 10  # 1000 ft
+CREATION_LOSS_WARN = 0.05  # a block losing more than this share of its flights to the creation rule is warned about
+NOTE_MAX_CALLSIGNS = 10
+_CREATION_ROWS = 2_000_000  # planned positions held at once by `drop_creation_conflicts` (about 100 MB)
 
 
-def drop_creation_conflicts(flights: list[Flight], wind: Wind | None) -> tuple[list[Flight], list[Flight]]:
-    """(kept, dropped): in order, a flight is dropped when, at its creation, a flight kept before it is
-    airborne (or created at the same instant) within CREATION_SEP_NM and less than CREATION_SEP_FL of it.
+def left_airspace_time(flight: Flight, airspace: Airspace, wind: Wind | None) -> float:
+    """Planned time the flight leaves the airspace for the last time: its planned end when its route ends
+    inside, its creation when its route never enters (a warm-started flight already in its run-out)."""
+    times = leg_times(flight, wind)
+    route, poly = flight.route, airspace.polygon
+    if poly.contains(Point(route[-1].lon, route[-1].lat)):
+        return times[-1]
+    for i in range(len(route) - 1, 0, -1):
+        a, b = route[i - 1], route[i]
+        leg = LineString([(a.lon, a.lat), (b.lon, b.lat)])
+        inside = leg.intersection(poly)
+        if inside.is_empty or leg.length == 0:
+            continue
+        coords = [c for g in getattr(inside, "geoms", [inside]) for c in g.coords]
+        frac = max(leg.project(Point(c), normalized=True) for c in coords)
+        return times[i - 1] + frac * (times[i] - times[i - 1])
+    return times[0]
+
+
+def drop_creation_conflicts(flights: list[Flight], wind: Wind | None,
+                            airspace: Airspace | None = None) -> tuple[list[Flight], list[Flight]]:
+    """(kept, dropped): in order, a flight is dropped when, at its creation, a flight kept before it is within
+    CREATION_SEP_NM and less than CREATION_SEP_FL of it. "Before it" is a flight created at the same instant
+    (earlier in the list), or one created earlier that has not yet left the airspace for good
+    (`left_airspace_time`; its planned end when no `airspace` is given): an aircraft in its run-out beyond the
+    boundary, about to be deleted, does not block a creation.
 
     An aircraft appearing inside another's protected zone is an artefact of the warm start and of blocks
-    sharing reference times, not designed complexity (and minisky's conflict resolution fails on it)."""
+    sharing reference times, not designed complexity (and minisky's conflict resolution fails on it).
+
+    Memory is bounded: planned positions are computed for a run of creation instants at a time
+    (`_CREATION_ROWS` rows), whatever the number of flights."""
     if not flights:
         return [], []
     entries = np.array([f.t_entry for f in flights])
+    if airspace is None:
+        until = np.array([t_end(f, wind) for f in flights])
+    else:
+        until = np.array([left_airspace_time(f, airspace, wind) for f in flights])
+    until = np.maximum(until, entries)  # a flight is there at its own creation
     times = np.unique(entries)
-    # each flight's planned position at every creation instant of its life, in one vectorised call
+    lo = np.searchsorted(times, entries, side="left")
+    hi = np.searchsorted(times, until, side="right")  # the flight is airborne at times[lo:hi]
+    per_instant = np.zeros(len(times) + 1, dtype=np.int64)
+    np.add.at(per_instant, lo, 1)
+    np.add.at(per_instant, hi, -1)
+    rows_before = np.concatenate([[0], np.cumsum(np.cumsum(per_instant)[:-1])])  # rows of instants < k
+    alive = np.ones(len(flights), dtype=bool)
+    k0 = 0
+    while k0 < len(times):
+        k1 = int(np.searchsorted(rows_before, rows_before[k0] + _CREATION_ROWS, side="right")) - 1
+        k1 = min(max(k1, k0 + 1), len(times))
+        _drop_in_chunk(flights, wind, entries, times, lo, hi, k0, k1, alive)
+        k0 = k1
+    return ([f for f, a in zip(flights, alive) if a], [f for f, a in zip(flights, alive) if not a])
+
+
+def _drop_in_chunk(flights: list[Flight], wind: Wind | None, entries: np.ndarray, times: np.ndarray,
+                   lo: np.ndarray, hi: np.ndarray, k0: int, k1: int, alive: np.ndarray) -> None:
+    """Apply the creation rule at the creation instants times[k0:k1], clearing `alive` for dropped flights."""
     rows_k, rows_i, rows_lat, rows_lon, rows_fl = [], [], [], [], []
-    for i, f in enumerate(flights):
-        lo = int(np.searchsorted(times, f.t_entry, side="left"))
-        hi = int(np.searchsorted(times, t_end(f, wind), side="right"))
-        if hi <= lo:
-            continue
-        ts = times[lo:hi]
-        lat, lon = positions_at(f, ts, wind)
-        rows_k.append(np.arange(lo, hi))
-        rows_i.append(np.full(hi - lo, i))
+    for i in np.flatnonzero((lo < k1) & (hi > k0)):
+        a, b = max(int(lo[i]), k0), min(int(hi[i]), k1)
+        ts = times[a:b]
+        lat, lon = positions_at(flights[i], ts, wind)
+        rows_k.append(np.arange(a, b))
+        rows_i.append(np.full(b - a, i))
         rows_lat.append(lat)
         rows_lon.append(lon)
-        rows_fl.append(levels_at(f, ts, wind))
+        rows_fl.append(levels_at(flights[i], ts, wind))
     k, idx, lat, lon, fl = (np.concatenate(v) for v in (rows_k, rows_i, rows_lat, rows_lon, rows_fl))
-    order = np.argsort(k, kind="stable")
+    order = np.argsort(k, kind="stable")  # rows of one instant keep the flights' order
     k, idx, lat, lon, fl = k[order], idx[order], lat[order], lon[order], fl[order]
-    bounds = np.searchsorted(k, np.arange(len(times) + 1))
-    alive = np.ones(len(flights), dtype=bool)
-    for t_k in range(len(times)):
-        g = slice(bounds[t_k], bounds[t_k + 1])
+    bounds = np.searchsorted(k, np.arange(k0, k1 + 1))
+    for n, t in enumerate(times[k0:k1]):
+        g = slice(bounds[n], bounds[n + 1])
         gi, glat, glon, gfl = idx[g], lat[g], lon[g], fl[g]
-        created = np.flatnonzero(entries[gi] == times[t_k])
-        if len(gi) < 2 or not len(created):
+        created = np.flatnonzero(entries[gi] == t)
+        if len(gi) < 2:
             continue
-        for r in created:  # in plan order: rows of one instant keep the flights' order
+        for r in created:  # in plan order
             c = gi[r]
-            others = alive[gi] & (gi != c) & ((entries[gi] < times[t_k]) | (gi < c))
+            others = alive[gi] & (gi != c) & ((entries[gi] < t) | (gi < c))
             if not others.any():
                 continue
             dx = (glon[others] - glon[r]) * 60.0 * np.cos(np.radians(glat[r]))
@@ -234,11 +282,11 @@ def drop_creation_conflicts(flights: list[Flight], wind: Wind | None) -> tuple[l
             close = (np.hypot(dx, dy) < CREATION_SEP_NM) & (np.abs(gfl[others] - gfl[r]) < CREATION_SEP_FL)
             if close.any():
                 alive[c] = False
-    return ([f for f, a in zip(flights, alive) if a], [f for f, a in zip(flights, alive) if not a])
 
 
 def _drop_from_hotspots(dropped: list[Flight], hotspots: list[Hotspot]) -> list[str]:
-    """Take the dropped flights out of every hotspot (counted in `params["n_dropped_at_creation"]`); the note."""
+    """Take the dropped flights out of every hotspot (counted in `params["n_dropped_at_creation"]`); the note,
+    which names at most NOTE_MAX_CALLSIGNS of them."""
     if not dropped:
         return []
     gone = {f.callsign for f in dropped}
@@ -247,8 +295,27 @@ def _drop_from_hotspots(dropped: list[Flight], hotspots: list[Hotspot]) -> list[
         if n:
             h.callsigns = [cs for cs in h.callsigns if cs not in gone]
             h.params["n_dropped_at_creation"] = n
+    names = ", ".join(f.callsign for f in dropped[:NOTE_MAX_CALLSIGNS])
+    if len(dropped) > NOTE_MAX_CALLSIGNS:
+        names += f" … and {len(dropped) - NOTE_MAX_CALLSIGNS} more"
     return [f"{len(dropped)} flight(s) not created: each would have appeared within {CREATION_SEP_NM:g} NM and "
-            f"{CREATION_SEP_FL * 100} ft of another aircraft: {', '.join(f.callsign for f in dropped)}"]
+            f"{CREATION_SEP_FL * 100} ft of another aircraft: {names}"]
+
+
+def _creation_loss_warnings(kept: list[Flight], dropped: list[Flight]) -> list[str]:
+    """One warning per block that lost more than CREATION_LOSS_WARN of its flights to the creation rule."""
+    built: dict[str, int] = {}
+    lost: dict[str, int] = {}
+    for f in kept + dropped:
+        built[f.block_id] = built.get(f.block_id, 0) + 1
+    for f in dropped:
+        lost[f.block_id] = lost.get(f.block_id, 0) + 1
+    return [
+        f"{block_id}: {n} of its {built[block_id]} flights were not created (each would have appeared within "
+        f"{CREATION_SEP_NM:g} NM and {CREATION_SEP_FL * 100} ft of another aircraft), so the block has less "
+        "traffic than configured"
+        for block_id, n in lost.items() if n > CREATION_LOSS_WARN * built[block_id]
+    ]
 
 
 def compose(cfg: ScenarioConfig) -> Plan:
@@ -286,8 +353,9 @@ def compose(cfg: ScenarioConfig) -> Plan:
         taken = {b.id for b in cfg.blocks} | {x.id for x in cfg.blocked_areas}
         hotspots.append(_wind_hotspot(cfg, airspace, duration_s, wind, flights, taken))
     flights.sort(key=lambda f: (f.t_entry, f.callsign))
-    flights, dropped = drop_creation_conflicts(flights, wind)
+    flights, dropped = drop_creation_conflicts(flights, wind, airspace)
     notes = _drop_from_hotspots(dropped, hotspots)
+    warnings += _creation_loss_warnings(flights, dropped)
     plan = Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings, notes)
     plan.warnings += planned_conflicts(plan)
     return plan

@@ -8,6 +8,9 @@ from csgen.config import ConfigError, load_config
 from csgen.sim import simulate
 
 AT = (20.0, -10.0)
+# A right-angle crossing at one level starting at t = 0: the first pair meets when two M0.78 aircraft at FL350
+# (449.7 kt) are 6.5 NM apart (1.3 x the 5 NM of the creation rule) at the start of the run.
+FIRST_MEETING_S = 6.5 / (449.7 * 2 ** 0.5) * 3600
 
 
 def cfg_for(duration_min=120, intensity=0.5, scenario_intensity=None, **kw):
@@ -48,8 +51,8 @@ def n_dropped(plan) -> int:
 def test_two_streams_with_given_angle():
     plan = plan_for(rate_per_h=6, track=30, angle=90)
     a, b = split(plan)
-    # the second stream's t = 0 aircraft would be created on top of the first's at the point: not created
-    assert len(a) == 12 and len(b) + n_dropped(plan) == 12
+    # the first pair meets 37 s into the run, not at t = 0: nothing is created on top of another aircraft
+    assert len(a) == 12 and len(b) == 12 and n_dropped(plan) == 0
     # local-plane tracks differ slightly from great-circle bearings, so compare the two groups
     assert all(abs(track(fa) - track(fb) + 90) < 1 for fa, fb in zip(a, b))
     assert all(abs(track(f) - 30) < 3 for f in a)
@@ -72,11 +75,11 @@ def test_hotspot_geometry_and_window():
     assert len(out) == 1
     h = out[0]
     lat, lon = at_latlon(plan)
-    t_ref = np.arange(12) * 600.0
+    t_ref = np.arange(12) * 600.0 + FIRST_MEETING_S
     assert h.id == "crossing" and h.block_id == "crossing"
     assert h.drivers == ["crossing"] and (h.fl_min, h.fl_max) == (340, 360)
     assert h.polygon.contains(Point(lon, lat))
-    assert h.t_start == pytest.approx(max(0, t_ref.min() - 120)) and h.t_end == pytest.approx(t_ref.max() + 120)
+    assert h.t_start == 0.0 and h.t_end == pytest.approx(t_ref.max() + 120, abs=0.1)
     assert set(h.callsigns) == {f.callsign for f in plan.flights}
     assert h.intensity == 0.5
 
@@ -89,12 +92,12 @@ def test_hotspot_level_band_spans_both_streams():
 def test_intensity_drives_rate():
     for intensity, per_stream in ((0.0, 8), (1.0, 60)):
         plan = plan_for(intensity=intensity)
-        assert len(plan.flights) + n_dropped(plan) == 2 * per_stream
+        assert len(plan.flights) == 2 * per_stream and n_dropped(plan) == 0
 
 
 def test_scenario_intensity_overrides_main_block():
     plan = plan_for(main=True, intensity=0.0, scenario_intensity=1.0)
-    assert len(plan.flights) + n_dropped(plan) == 120 and plan.hotspots[0].intensity == 1.0
+    assert len(plan.flights) == 120 and n_dropped(plan) == 0 and plan.hotspots[0].intensity == 1.0
 
 
 def test_active_window_limits_traffic():

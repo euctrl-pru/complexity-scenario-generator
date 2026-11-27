@@ -215,9 +215,12 @@ def avoid(
         for _ in range(_MAX_PASSES):  # a kept end point inside the margin: shrink it
             i, j = run
             near = min(area_local.distance(Point(xy[i])), area_local.distance(Point(xy[j + 1])))
-            if near >= margin:
+            # The obstacle is slightly larger than the margin (its outline is simplified): an end point in
+            # that sliver is inside it too, and a detour cannot start there.
+            inner = _obstacle(area_local, margin).buffer(-_TOUCH_NM)
+            if near >= margin and not (inner.contains(Point(xy[i])) or inner.contains(Point(xy[j + 1]))):
                 break
-            margin = near - MIN_MARGIN_NM
+            margin = min(near, margin) - MIN_MARGIN_NM
             if margin < 0:
                 raise RerouteError("the route starts or ends inside the area")
             run = _first_run(xy, _obstacle(area_local, margin))

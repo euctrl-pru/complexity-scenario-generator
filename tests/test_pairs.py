@@ -77,10 +77,13 @@ def test_generate_pair_returns_run_per_variant_with_same_seed():
         # each variant is exactly the single run of its variant config
         alone = generate(variant_config(cfg, key))
         pd.testing.assert_frame_equal(alone.trajectories, run.trajectories)
-    # identical rates and seed: the same reference times at the crossing point
+    # identical rates and seed: the same reference times at the crossing point, counted from each variant's
+    # first meeting (which is later at the shallower angle, where a pair is 6.5 NM apart longer before it)
     t_ref = {k: sorted(_time_at_crossing(f) for f in r.plan.flights) for k, r in pair.items()}
     assert len(t_ref["a"]) > 0
-    assert t_ref["a"] == pytest.approx(t_ref["b"], abs=1.0)
+    since_first = {k: [t - v[0] for t in v] for k, v in t_ref.items()}
+    assert since_first["a"] == pytest.approx(since_first["b"], abs=1.0)
+    assert 0 < t_ref["a"][0] < t_ref["b"][0] < 120
     # progress covers both runs once, in order
     assert progress == sorted(progress) and progress[-1] == 1.0
     assert any(0.4 < p < 0.6 for p in progress)

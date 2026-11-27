@@ -7,14 +7,16 @@ from typing import Literal
 import numpy as np
 from pydantic import Field
 
-from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_times
+from csgen.blocks.common import (
+    CREATION_CLEAR_NM, active_window, check_timing, hotspot_for_point, meeting_clear_s, window_ref_times,
+)
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
     BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import RoutePoint
-from csgen.timing import CLIMB_FT_PER_NM, DESCENT_FT_PER_NM
+from csgen.timing import CLIMB_FT_PER_NM, DESCENT_FT_PER_NM, groundspeed_kt
 
 
 @register_block
@@ -80,13 +82,28 @@ def _shared(times: np.ndarray, n: int) -> np.ndarray:
     return times[np.round(np.linspace(0, len(times) - 1, n)).astype(int)]
 
 
+def _first_meeting_s(cfg: VerticalConfig, ctx: Ctx, mover_rate: float) -> float:
+    """Shift of the reference times so the first mover and cruiser are not created on one spot (with the warm
+    start a meeting at t = 0 would be): until they are CREATION_CLEAR_NM apart, or the mover is 1300 ft from
+    the cruise level. Added to `phase_s`; zero when the window starts late enough or one of the streams is empty."""
+    if cfg.cruise_rate_per_h <= 0 or mover_rate <= 0:
+        return 0.0
+    gs_c = groundspeed_kt(cfg.cruise_fl, cfg.mach, None, ctx.wind, cfg.cruise_track)
+    gs_m = groundspeed_kt(cfg.cruise_fl, cfg.mach, None, ctx.wind, cfg.mover_track)
+    gradient = CLIMB_FT_PER_NM if cfg.to_fl > cfg.from_fl else DESCENT_FT_PER_NM
+    level_clear = CREATION_CLEAR_NM / 5.0 * 1000.0 / gradient / gs_m * 3600.0
+    clear = min(meeting_clear_s(gs_c, gs_m, cfg.mover_track - cfg.cruise_track), level_clear)
+    return max(0.0, clear - active_window(cfg, ctx)[0])
+
+
 @register("vertical", validate=_validate)
 def build_vertical(cfg: VerticalConfig, ctx: Ctx) -> BlockOutput:
     mover_rate = cfg.mover_rate_per_h
     if mover_rate is None:
         mover_rate = lerp(2, 24, effective_intensity(ctx.cfg, cfg))
-    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h, cfg.phase_s, field="cruise_rate_per_h")
-    mover_ref = window_ref_times(cfg, ctx, mover_rate, cfg.phase_s, field="mover_rate_per_h")
+    phase = cfg.phase_s + _first_meeting_s(cfg, ctx, mover_rate)
+    cruise_ref = window_ref_times(cfg, ctx, cfg.cruise_rate_per_h, phase, field="cruise_rate_per_h")
+    mover_ref = window_ref_times(cfg, ctx, mover_rate, phase, field="mover_rate_per_h")
     # Share the reference times: the sparser stream reuses a spread subset of the denser stream's times,
     # so each aircraft of the sparser stream meets one of the other at `at`.
     if 0 < len(mover_ref) <= len(cruise_ref):

@@ -112,9 +112,12 @@ def test_plan_carries_options_and_metadata():
 
 def creation_conflicts(plan):
     """Pairs (earlier, later) where `later` is created within 5 NM and less than 1000 ft of `earlier`, which is
-    airborne (or created) at that instant: a brute-force check with the planning estimate."""
+    created at that instant, or was created before and has not left the airspace: a brute-force check with
+    the planning estimate."""
     from csgen import geo
     from csgen.timing import position_at
+
+    from csgen.compose import left_airspace_time
 
     found = []
     for k, late in enumerate(plan.flights):
@@ -123,15 +126,21 @@ def creation_conflicts(plan):
             q = position_at(early, late.t_entry, plan.options.wind)
             if q is None:
                 continue
+            # an earlier flight that has left the airspace for good no longer counts as airborne
+            if early.t_entry < late.t_entry and \
+                    left_airspace_time(early, plan.airspace, plan.options.wind) < late.t_entry:
+                continue
             if geo.distance_nm(p[0], p[1], q[0], q[1]) < 5.0 and abs(p[2] - q[2]) < 10:
                 found.append((early.callsign, late.callsign))
     return found
 
 
 def crossing_cfg(**kw):
-    # both streams have a reference time at t = 0 at the crossing point: warm start creates one aircraft of
-    # each there, on top of each other
-    return cfg_of([{"type": "crossing", "id": "x", "at": [0, 0], "rate_per_h": 12}], duration_min=30, **kw)
+    # a crossing whose first pair meets at t = 60 s, and a lone aircraft on one of its arms where the warm
+    # start creates that arm's first aircraft at t = 0 (7.5 NM before the point)
+    blocks = [stream("lone", through=[-7.5, 0], rate_per_h=0.5),
+              {"type": "crossing", "id": "x", "at": [0, 0], "rate_per_h": 12, "t_start_min": 1}]
+    return cfg_of(blocks, **kw)
 
 
 def test_aircraft_created_on_top_of_another_is_dropped_with_a_note():
@@ -139,9 +148,9 @@ def test_aircraft_created_on_top_of_another_is_dropped_with_a_note():
     assert creation_conflicts(plan) == []
     assert plan.warnings == []
     assert len(plan.notes) == 1 and "1 flight" in plan.notes[0] and "5 NM" in plan.notes[0]
-    (h,) = plan.hotspots
+    h = next(h for h in plan.hotspots if h.id == "x")
     assert h.params["n_dropped_at_creation"] == 1
-    assert set(h.callsigns) == {f.callsign for f in plan.flights}
+    assert set(h.callsigns) == {f.callsign for f in plan.flights if f.block_id == "x"} and len(h.callsigns) == 47
 
 
 def test_dropped_flight_is_the_later_one_in_plan_order():

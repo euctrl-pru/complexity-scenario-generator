@@ -14,7 +14,7 @@ def test_generate_writes_bundle(tmp_path, capsys):
     assert (out / "scenario.scn").exists()
     text = capsys.readouterr().out
     assert str(out) in text and "aircraft" in text and "interactions" in text
-    assert "note: 1 flight(s) not created" in text
+    assert "note:" not in text and "warning:" not in text
 
 
 def test_overrides_reach_config(tmp_path):
@@ -50,3 +50,23 @@ def test_simulator_failure_exit_code_2_with_one_line(monkeypatch, tmp_path, caps
     assert main(["generate", "crossing_flows", "--out", str(tmp_path / "r")]) == 2
     err = capsys.readouterr().err
     assert err == "error: minisky failed: ValueError: data must be finite (while stepping at T+5 s)\n"
+
+
+STACKED = """
+name: stacked
+duration_min: 15
+airspace: {}
+options: {}
+blocks:
+  - {type: stream, id: one, through: [0, 0], track: 90, fl: 350, rate_per_h: 12}
+  - {type: stream, id: two, through: [0, 0], track: 90, fl: 350, rate_per_h: 12}
+"""
+
+
+def test_notes_and_creation_loss_warning_are_printed(tmp_path, capsys):
+    cfg = tmp_path / "stacked.yaml"
+    cfg.write_text(STACKED)
+    assert main(["generate", str(cfg), "--out", str(tmp_path / "r")]) == 0
+    text = capsys.readouterr().out
+    assert "note: 3 flight(s) not created" in text
+    assert "warning: two: 3 of its 3 flights were not created" in text

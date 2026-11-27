@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
-from csgen.blocks.common import check_timing, hotspot_for_point, interaction_radius_nm, window_ref_times
+from csgen.blocks.common import (
+    active_window, check_timing, hotspot_for_point, interaction_radius_nm, meeting_clear_s, window_ref_times,
+)
 from csgen.blocks.stream import StreamConfig, make_stream
 from csgen.compose import BlockOutput, Ctx, register
-from csgen.config import BlockBase, Typecode, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import (
+    BlockBase, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
+)
+from csgen.timing import groundspeed_kt
 
 
 @register_block
@@ -37,13 +43,26 @@ def _validate(cfg: ScenarioConfig, block: CrossingConfig) -> None:
         check_fl(cfg, block.id, "fl_b", block.fl_b)
 
 
+def _first_meeting_s(cfg: CrossingConfig, ctx: Ctx, rate: float, fl_b: int) -> float:
+    """Shift of the reference times so the first pair is not created on one spot: with the warm start a
+    meeting at t = 0 would be. Zero when the window starts late enough, or the streams are 1000 ft apart."""
+    if abs(fl_b - cfg.fl) >= 10 or rate <= 0:
+        return 0.0
+    gs_a = groundspeed_kt(cfg.fl, cfg.mach, None, ctx.wind, cfg.track)
+    gs_b = groundspeed_kt(fl_b, cfg.mach, None, ctx.wind, cfg.track + cfg.angle)
+    clear = meeting_clear_s(gs_a, gs_b, cfg.angle)
+    if not math.isfinite(clear):
+        return 0.0  # one track, one speed: the streams fly on top of each other whatever the time
+    return max(0.0, clear - active_window(cfg, ctx)[0])
+
+
 @register("crossing", validate=_validate)
 def build_crossing(cfg: CrossingConfig, ctx: Ctx) -> BlockOutput:
     rate = cfg.rate_per_h
     if rate is None:
         rate = lerp(cfg.rate_min, cfg.rate_max, effective_intensity(ctx.cfg, cfg))
-    t_ref = window_ref_times(cfg, ctx, rate)
     fl_b = cfg.fl if cfg.fl_b is None else cfg.fl_b
+    t_ref = window_ref_times(cfg, ctx, rate, phase_s=_first_meeting_s(cfg, ctx, rate, fl_b))
     common = dict(id=cfg.id, through=cfg.at, mach=cfg.mach, typecode=cfg.typecode)
     arm_a = StreamConfig(track=cfg.track, fl=cfg.fl, **common)
     arm_b = StreamConfig(track=(cfg.track + cfg.angle) % 360.0, fl=fl_b, **common)

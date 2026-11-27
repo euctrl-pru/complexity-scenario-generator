@@ -8,7 +8,7 @@ import numpy as np
 
 from csgen import geo
 from csgen.blocks.stream import note_burst, ref_times, stream_spacing
-from csgen.compose import Ctx
+from csgen.compose import CREATION_SEP_NM, Ctx
 from csgen.config import BlockBase, ConfigError, effective_intensity
 from csgen.model import Hotspot, RoutePoint
 
@@ -17,6 +17,17 @@ HOTSPOT_TIME_MARGIN_S_PER_NM = 8.0  # about the time to cross one NM at 450 kt
 HOTSPOT_FL_MARGIN = 10
 INTERACTION_HALF_RANGE_NM = 10.0  # half the 20 NM interaction distance of `metrics.interactions`
 RADIUS_MIN_NM, RADIUS_MAX_NM = 15.0, 60.0
+# Aircraft a block plans to meet are created at least this far apart (compose drops a flight created within
+# CREATION_SEP_NM of another): with the warm start, a meeting planned at t = 0 would create both on one spot.
+CREATION_CLEAR_NM = 1.3 * CREATION_SEP_NM
+
+
+def meeting_clear_s(gs_a_kt: float, gs_b_kt: float, theta_deg: float) -> float:
+    """Time before two aircraft meet at a point, on tracks `theta_deg` apart, at which they are still
+    CREATION_CLEAR_NM apart (infinite for one track and one speed)."""
+    theta = math.radians(fold_angle(theta_deg))
+    closing = math.sqrt(max(gs_a_kt ** 2 + gs_b_kt ** 2 - 2.0 * gs_a_kt * gs_b_kt * math.cos(theta), 0.0))
+    return math.inf if closing < 1e-9 else CREATION_CLEAR_NM / closing * 3600.0
 
 
 def fold_angle(deg: float) -> float:

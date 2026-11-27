@@ -15,8 +15,8 @@ blocks:
     fl: 350
     rate_per_h: 20
     modifiers: [{type: wrong_level, offset_fl: 10, main: true}]
-  # The westbounds' reference point is 3 NM east of the eastbounds': with both at [0, 0], an eastbound and a
-  # westbound are created at t = 0 exactly above one another (1000 ft apart), where minisky's MVP resolution
-  # divides by their zero horizontal distance.
-  - {type: stream, id: west, through: [3, 0], track: 270, fl: 360, rate_per_h: 20}
+  # The westbounds' reference point is 10 NM east of the eastbounds': with both at [0, 0], the first eastbound
+  # and the first westbound would be created at t = 0 on one spot (one above the other, or head-on at one
+  # level when the eastbound flies the wrong level); 10 NM apart, they meet 40 s into the run.
+  - {type: stream, id: west, through: [10, 0], track: 270, fl: 360, rate_per_h: 20}
   - {type: stream, id: calm, through: [0, 60], track: 90, fl: 350, rate_per_h: 20}

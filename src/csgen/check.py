@@ -90,17 +90,15 @@ def _level_bust(flight: Flight, t: np.ndarray, fl_obs: np.ndarray, sample_s: flo
     times = leg_times(flight, wind)
     off = np.zeros(len(t), dtype=bool)
     planned = np.zeros(len(t))
-    fl, settle = flight.route[0].fl, True  # creation counts as a level change
+    fl, settled = flight.route[0].fl, times[0] + LEVEL_SETTLE_S  # creation counts as a level change
     for i, b in enumerate(flight.route[1:]):
         b_fl = fl if b.fl is None else b.fl
         if b_fl != fl:
-            fl, settle = b_fl, True
+            fl, settled = b_fl, times[i + 1] + LEVEL_SETTLE_S
             continue
-        start = times[i] + (LEVEL_SETTLE_S if settle else 0.0)
-        sel = (t >= start) & (t <= times[i + 1])
+        sel = (t >= max(times[i], settled)) & (t <= times[i + 1])
         off |= sel & (np.abs(fl_obs - fl) * 100 > LEVEL_HOLD_TOL_FT)
         planned[sel] = fl
-        settle = False
     if off.sum() * sample_s <= LEVEL_HOLD_MAX_S:
         return None
     return int(np.median(planned[off])), int(round(float(np.median(fl_obs[off]))))
@@ -216,6 +214,6 @@ def planned_conflicts(plan: Plan) -> list[str]:
         n = len({(r[1], r[2]) for r in rows})
         minutes, seconds = divmod(int(round(t0)), 60)
         warnings.append(f"planned loss of separation outside any hotspot: {n} pairs between blocks {ba} and {bb}, "
-                        f"first at T+{minutes:02d}:{seconds:02d} near local ({x0:.0f}, {y0:.0f}) NM, "
+                        f"first at T+{minutes:02d}:{seconds:02d} near local ({round(x0) + 0:d}, {round(y0) + 0:d}) NM, "
                         f"FL{int(round(fl0)):03d}")
     return warnings

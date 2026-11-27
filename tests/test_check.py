@@ -200,7 +200,7 @@ def test_planned_conflicts_warn_for_an_unlabelled_meeting():
     assert w.startswith("planned loss of separation outside any hotspot: ")
     assert "between blocks x and x" in w and "FL350" in w and "near local (0, 0) NM" in w
     n = int(w.split(": ")[1].split(" pairs")[0])
-    assert n == 5  # one pair per crossing slot in 30 min at 12/h, but t = 0's (one of it is not created)
+    assert n == 6  # one pair per crossing slot in 30 min at 12/h
 
 
 def test_planned_conflicts_ignore_pairs_outside_the_airspace():
