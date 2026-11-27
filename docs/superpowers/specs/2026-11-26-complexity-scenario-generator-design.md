@@ -419,7 +419,7 @@ describes the tool as built.
 
 - **Hosted cap** confirmed at 250 simultaneous aircraft and 3 h (the Streamlit section's 300 is
   superseded). Measured: a cap-sized free-route run generates in about 26 s, peaks at about 570 MB and
-  zips to 13 MB; a cap-sized run of streams plus the app's map data peaks at about 610 MB. The cap is on
+  zips to 13 MB; a cap-sized run of streams plus the app's map data peaks at 595–610 MB. The cap is on
   only with `CSGEN_HOSTED=1`, and the app's readout says which mode it runs in. Hosted, one generation
   runs at a time across sessions (composing included), runs are kept in memory for 30 minutes (at most 2
   runs), and the cache is emptied down to one run before another is simulated.
@@ -485,8 +485,8 @@ changed in the design, beyond the corrections folded into the list above:
   inbound arrivals, instead of flying 10 NM abeam an arrival line at shared levels. The event of
   `non_nominal_event` now starts at FL400, and a hold's label lasts until its holders are 20 NM away.
 - **The hosted cap is applied inside compose**: a plan far beyond it is refused before the passes whose
-  cost grows with its size, and those passes hold bounded memory (one stream at 8000/h for 2 h: about
-  580 MB and 22 s, was 8.6 GB).
+  cost grows with its size, and those passes hold bounded memory (one stream at 8000/h for 2 h: 550–580 MB
+  and about 22 s, was 8.6 GB).
 - **Deployment**: `requirements.txt` installs the checkout in editable mode and pins streamlit, pydeck and
   altair to the locked versions. The first deploy to Streamlit Community Cloud is still to be done.
 

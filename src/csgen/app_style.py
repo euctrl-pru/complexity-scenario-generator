@@ -159,7 +159,7 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 .cs-tiles.wide {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
 .cs-tile .v.alert {{ color: {WARN}; }}
 .cs-tile .k {{ font-size: .62rem; letter-spacing: .1em; text-transform: uppercase; color: {MUTED};
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  line-height: 1.3; overflow-wrap: anywhere; }}  /* a long label ("Interacting pairs") wraps, it is not cut */
 
 /* driver legend */
 .cs-legend {{ display: flex; flex-wrap: wrap; gap: .35rem .9rem; font-size: .78rem; color: {TEXT}; }}

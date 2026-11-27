@@ -364,10 +364,10 @@ refuses every generation with an error box. When hosted:
   size) is resident while another is generated.
 
 Every preset runs under the cap at its defaults. Measured on a laptop (slow tests): a cap-sized run of
-parallel streams with the app's map data peaks at about 610 MB and simulates in about 10 s; a cap-sized
+parallel streams with the app's map data peaks at 595–610 MB and simulates in 9–10 s; a cap-sized
 free-route run (244 simultaneous, 3 h) generates in about 26 s, peaks at about 570 MB and zips to 13 MB.
 Streamlit Community Cloud gives an app about 1 GB. Locally, a very large plan composes in bounded memory:
-one stream at 8000 aircraft/h for 2 h takes about 22 s and 580 MB (and drops nearly all of it, with a
+one stream at 8000 aircraft/h for 2 h takes about 22 s and 550–580 MB (and drops nearly all of it, with a
 warning: the aircraft would be created nose to tail).
 
 The app has not been deployed to Streamlit Community Cloud yet: the first real deploy, and the check of
