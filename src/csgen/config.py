@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import functools
 from importlib import resources
 import re
+import warnings
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
-    BaseModel, ConfigDict, Field, SerializeAsAny, ValidationError, ValidationInfo, field_validator, model_validator,
+    AfterValidator, BaseModel, ConfigDict, Field, SerializeAsAny, ValidationError, ValidationInfo, field_validator,
+    model_validator,
 )
 from shapely.geometry import Point
 
@@ -21,6 +24,51 @@ _BOUNDARY_TOL_DEG = 1e-9
 
 class ConfigError(ValueError):
     """Invalid configuration. Block errors start with '<block id>.<field>: '."""
+
+
+_TYPECODE = re.compile(r"[A-Z0-9]{2,4}")
+_SAFE_ID = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+_TYPE_EXAMPLES = ("A320", "B738", "B38M", "B788", "A333")
+
+
+@functools.lru_cache(maxsize=1)
+def known_types() -> frozenset[str]:
+    """ICAO type codes the performance model knows: the list minisky builds its OpenAP coefficients from
+    (any other type would silently fly as a B744)."""
+    from openap import prop
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return frozenset(m.upper() for m in prop.available_aircraft(use_synonym=True))
+
+
+def _shown(value: object) -> str:
+    """A value quoted for an error message, cut short: it may be arbitrary editor input."""
+    text = repr(value)
+    return text if len(text) <= 24 else text[:21] + "...'"
+
+
+def check_typecode(value: str) -> str:
+    """An aircraft type: 2-4 capitals or digits (it is written into a simulator command) and one the
+    performance model knows."""
+    examples = ", ".join(_TYPE_EXAMPLES)
+    if not _TYPECODE.fullmatch(value):
+        raise ValueError(f"an aircraft type is 2 to 4 capital letters or digits (e.g. {examples}), got {_shown(value)}")
+    if value not in known_types():
+        raise ValueError(f"unknown aircraft type {value!r}: the performance model knows {len(known_types())} types "
+                         f"(e.g. {examples})")
+    return value
+
+
+def check_safe_id(value: str) -> str:
+    """Names and ids go into file names, callsign prefixes and labels: letters, digits, '_', '.', '-'."""
+    if not _SAFE_ID.fullmatch(value):
+        raise ValueError(f"must be 1 to 40 letters, digits, '_', '.' or '-', got {_shown(value)}")
+    return value
+
+
+Typecode = Annotated[str, AfterValidator(check_typecode)]
+SafeId = Annotated[str, AfterValidator(check_safe_id)]
 
 
 class AirspaceConfig(BaseModel):
@@ -58,7 +106,7 @@ class BlockedAreaConfig(BaseModel):
     """A closed region: flights planned through it while it is active are rerouted around it."""
 
     model_config = ConfigDict(extra="forbid")
-    id: str
+    id: SafeId
     center: tuple[float, float] = (0.0, 0.0)  # local NM
     radius_nm: float | None = Field(None, gt=0.0)  # None -> lerp(10, 40, intensity)
     polygon: list[tuple[float, float]] | None = None  # local NM; overrides center/radius
@@ -145,7 +193,7 @@ def _build_modifier(raw: Any, where: str) -> ModifierConfig:
 class BlockBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: str
-    id: str
+    id: SafeId
     intensity: float = Field(0.5, ge=0.0, le=1.0)
     main: bool = False
     modifiers: list[SerializeAsAny[ModifierConfig]] = []
@@ -218,7 +266,7 @@ def _build_blocks(raw_blocks: Any) -> Any:
 
 class ScenarioConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str
+    name: SafeId
     seed: int = 0
     duration_min: float = 120
     intensity: float | None = Field(None, ge=0.0, le=1.0)  # preset knob

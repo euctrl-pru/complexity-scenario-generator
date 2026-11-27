@@ -7,7 +7,7 @@ from typing import Literal
 from csgen.blocks.common import active_window, check_timing, corridor_hotspot, window_ref_times
 from csgen.blocks.stream import entry_offset_s, flights_on_route, straight_route
 from csgen.compose import BlockOutput, Ctx, register
-from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import BlockBase, Typecode, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
 
 
 @register_block
@@ -18,7 +18,7 @@ class OppositeConfig(BlockBase):
     fl: int = 350
     rate_per_h: float | None = None  # per direction; None -> lerp(4, 30, intensity)
     mach: float = 0.78
-    typecode: str = "A320"
+    typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     half_width_nm: float = 5
     t_start_min: float = 0

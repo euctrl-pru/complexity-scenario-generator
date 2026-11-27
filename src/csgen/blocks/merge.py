@@ -14,7 +14,7 @@ from csgen.blocks.common import (
 from csgen.blocks.stream import MIN_GAP_S, along, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 
 
@@ -28,7 +28,7 @@ class MergeConfig(BlockBase):
     # Per inbound stream; None -> lerp(4, min(20, max_rate_per_h(n)), intensity) for n inbound streams.
     rate_per_h: float | None = None
     mach: float = 0.78
-    typecode: str = "A320"
+    typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     # Sigma of the normal jitter on each aircraft's time at the fix, clipped so neighbours in the merged
     # flow stay at least MIN_GAP_S apart; 0 disables.

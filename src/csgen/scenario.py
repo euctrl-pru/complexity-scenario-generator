@@ -2,13 +2,44 @@
 
 from __future__ import annotations
 
+import math
+import re
+
 from csgen.compose import t_delete
 from csgen.geo import bearing_deg
 from csgen.model import Flight, Plan, RoutePoint, Wind
 from csgen.timing import leg_times, t_end
 
 
+# Defence in depth against command injection: whatever the config validation let through, only these command
+# verbs are ever written, no line can carry a second command, and names are plain tokens.
+ALLOWED_VERBS = frozenset({"ASAS", "RESO", "ZONEDH", "WIND", "CRE", "ADDWPT", "LNAV", "VNAV", "ALT", "DEL"})
+_FORBIDDEN = re.compile(r"[\n\r>;]")
+_CALLSIGN = re.compile(r"[A-Z0-9]{2,8}")
+_TYPECODE = re.compile(r"[A-Z0-9]{2,4}")
+
+
+def check_command(command: str) -> str:
+    """`command` if it is one csgen writes: an allow-listed verb, and no line break, '>' or ';' (which
+    would start another command or scenario line). ValueError otherwise."""
+    if _FORBIDDEN.search(command):
+        raise ValueError(f"unsafe scenario command (line break, '>' or ';'): {command[:60]!r}")
+    verb = command.split(" ", 1)[0]
+    if verb not in ALLOWED_VERBS:
+        raise ValueError(f"scenario command {verb[:20]!r} is not one csgen writes")
+    return command
+
+
+def _check_names(f: Flight) -> None:
+    if not _CALLSIGN.fullmatch(f.callsign):
+        raise ValueError(f"callsign {f.callsign[:20]!r} is not 2 to 8 capital letters or digits")
+    if not _TYPECODE.fullmatch(f.typecode):
+        raise ValueError(f"{f.callsign}: aircraft type {f.typecode[:20]!r} is not 2 to 4 capital letters or digits")
+
+
 def _pos(p: RoutePoint) -> str:
+    if not (math.isfinite(p.lat) and math.isfinite(p.lon)):
+        raise ValueError(f"route point with a non-finite position ({p.lat}, {p.lon})")
     return f"{p.lat:.5f} {p.lon:.5f}"
 
 
@@ -58,6 +89,7 @@ def _commanded_level_change(f: Flight) -> tuple[int, RoutePoint, int] | None:
 
 def _flight_commands(f: Flight, wind: Wind | None = None) -> list[tuple[float, str]]:
     """(time, command) for one flight: creation and route at t_entry, a commanded level change when due."""
+    _check_names(f)
     if len(f.route) < 2:
         raise ValueError(f"{f.callsign}: route needs at least 2 points, got {len(f.route)}")
     p0 = f.route[0]
@@ -95,7 +127,7 @@ def to_commands(plan: Plan) -> list[tuple[float, str]]:
         t_del = t_delete(f, plan.airspace, o.wind)
         if t_del <= plan.duration_s:
             cmds.append((t_del, f"DEL {f.callsign}"))
-    cmds = [(round(t, 2), c) for t, c in cmds]
+    cmds = [(round(t, 2), check_command(c)) for t, c in cmds]
     return sorted(cmds, key=lambda tc: tc[0])
 
 

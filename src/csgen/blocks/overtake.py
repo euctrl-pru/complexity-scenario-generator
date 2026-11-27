@@ -11,7 +11,7 @@ import numpy as np
 from csgen.blocks.common import active_window, check_timing, corridor_hotspot, window_ref_times
 from csgen.blocks.stream import along, chord_ends, entry_offset_s, flights_on_route, local_route, straight_route
 from csgen.compose import BlockOutput, Ctx, register
-from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import BlockBase, Typecode, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
 from csgen.timing import route_times
 
 CATCH_SPAN = (0.2, 0.8)  # catch points are drawn along the middle 60 % of the route inside the airspace
@@ -27,7 +27,7 @@ class OvertakeConfig(BlockBase):
     fast_mach: float = 0.84
     slow_rate_per_h: float = 12
     fast_rate_per_h: float | None = None  # None -> lerp(2, 20, intensity)
-    typecode: str = "B788"  # flies M0.84 in minisky; the A320 and B738 are capped near M0.80
+    typecode: Typecode = "B788"  # flies M0.84 in minisky; the A320 and B738 are capped near M0.80
     spacing: Literal["even", "poisson", "bunched"] = "even"
     half_width_nm: float = 5
     t_start_min: float = 0

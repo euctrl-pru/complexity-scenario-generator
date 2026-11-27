@@ -16,7 +16,7 @@ from csgen import geo
 from csgen.blocks.common import HOTSPOT_TIME_MARGIN_S
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register, wind_of
-from csgen.config import BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, register_block
+from csgen.config import BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, register_block
 from csgen.model import Hotspot, Wind
 from csgen.timing import groundspeed_kt
 
@@ -39,7 +39,7 @@ class EventConfig(BlockBase):
     from_fl: int = 390
     to_fl: int = 250
     t_min: float  # time the descent starts, at `at`
-    typecode: str = "A333"  # holds FL390 at M0.78 and descends steepest of the types that do
+    typecode: Typecode = "A333"  # holds FL390 at M0.78 and descends steepest of the types that do
     mach: float = 0.78
     radius_nm: float = 15
 

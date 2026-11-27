@@ -11,7 +11,7 @@ from csgen.blocks.common import check_timing, hotspot_for_point, window_ref_time
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import RoutePoint
 from csgen.timing import CLIMB_FT_PER_NM, DESCENT_FT_PER_NM
@@ -29,7 +29,7 @@ class VerticalConfig(BlockBase):
     to_fl: int
     mover_rate_per_h: float | None = None  # None -> lerp(2, 24, intensity)
     mach: float = 0.78
-    typecode: str = "B38M"  # holds FL390 in minisky; the A320 tops out near FL363
+    typecode: Typecode = "B38M"  # holds FL390 in minisky; the A320 tops out near FL363
     spacing: Literal["even", "poisson", "bunched"] = "even"
     radius_nm: float = 20
     phase_s: float = Field(0, ge=0)  # shifts all reference times, e.g. to interleave blocks at one point

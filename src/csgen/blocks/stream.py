@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Polygon
 from csgen import geo
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import Airspace, Flight, Hotspot, RoutePoint, Wind
 from csgen.timing import leg_times, position_at, route_times
@@ -35,7 +35,7 @@ class StreamConfig(BlockBase):
     rate_max: float = 30
     mach: float = 0.78
     cas_kt: float | None = None
-    typecode: str = "A320"
+    typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     burst: int = 4  # used only when bunched
     label_density: bool = False

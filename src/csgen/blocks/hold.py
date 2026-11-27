@@ -19,7 +19,7 @@ from csgen.blocks.common import HOTSPOT_FL_MARGIN
 from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, ref_times, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import Hotspot, RoutePoint
 from csgen.timing import route_times
@@ -44,7 +44,7 @@ class HoldConfig(BlockBase):
     leg_nm: float = 8
     laps: int = Field(6, ge=1)
     cas_kt: float = 230
-    typecode: str = "A320"  # holds 230 kt CAS up to FL360 in minisky
+    typecode: Typecode = "A320"  # holds 230 kt CAS up to FL360 in minisky
     radius_nm: float | None = None  # None -> default_radius_nm(leg_nm)
     t_start_min: float = Field(5, ge=0)  # first arrival at the fix
     passing_track: float | None = None

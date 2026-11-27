@@ -7,7 +7,7 @@ from typing import Literal
 from csgen.blocks.common import check_timing, hotspot_for_point, interaction_radius_nm, window_ref_times
 from csgen.blocks.stream import StreamConfig, make_stream
 from csgen.compose import BlockOutput, Ctx, register
-from csgen.config import BlockBase, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
+from csgen.config import BlockBase, Typecode, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block
 
 
 @register_block
@@ -22,7 +22,7 @@ class CrossingConfig(BlockBase):
     rate_min: float = 4  # used only when rate_per_h is None
     rate_max: float = 30
     mach: float = 0.78
-    typecode: str = "A320"
+    typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     radius_nm: float | None = None  # None -> interaction_radius_nm(angle)
     t_start_min: float = 0
