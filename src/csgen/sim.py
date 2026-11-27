@@ -157,8 +157,8 @@ def _sample(simt: float, traffic, traj: dict[str, list[np.ndarray]], conflicts: 
     # minisky's detection keeps pairs from its last update; drop aircraft deleted since.
     present = set(callsigns)
     for kind, pairs in (("conflict", traffic.cd.confpairs_unique), ("los", traffic.cd.lospairs_unique)):
-        for pair in pairs:
-            a, b = sorted(str(c) for c in pair)
+        # sorted: minisky keeps the pairs in sets, whose order depends on the process's hash seed
+        for a, b in sorted(tuple(sorted(str(c) for c in pair)) for pair in pairs):
             if a in present and b in present:
                 conflicts.append((float(simt), a, b, kind))
 

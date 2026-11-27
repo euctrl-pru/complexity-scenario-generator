@@ -78,6 +78,9 @@ def interactions(traj: pd.DataFrame, conflicts: pd.DataFrame | None = None, *,
         i, j = pairs[:, 0], pairs[:, 1]
         swap = cs[i] > cs[j]
         i, j = np.where(swap, pairs[:, 1], pairs[:, 0]), np.where(swap, pairs[:, 0], pairs[:, 1])
+        # query_pairs' order depends on the process's hash seed: sort so the table is reproducible
+        order = np.lexsort((cs[j].astype(str), cs[i].astype(str)))
+        i, j = i[order], j[order]
 
         alt = snap["altitude"].to_numpy(float)
         v_sep = np.abs(alt[i] - alt[j])

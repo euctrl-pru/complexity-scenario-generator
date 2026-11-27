@@ -203,3 +203,25 @@ def test_tailwind_raises_groundspeed_by_the_wind_speed():
     windy = simulate(make_plan([eastbound()], duration_s=300, wind=Wind(270, 80))).trajectories
     gain = windy.groundspeed.iloc[6:].median() - calm.groundspeed.iloc[6:].median()
     assert gain == pytest.approx(80, abs=3)
+
+
+def test_conflict_pairs_recorded_in_sorted_order():
+    """minisky keeps its pairs in sets, whose iteration order depends on the process's hash seed."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from csgen import sim
+
+    cs = ["C", "A", "D", "B"]
+    traffic = SimpleNamespace(
+        ntraf=4, callsign=cs, typecode=["A320"] * 4,
+        **{k: np.zeros(4) for k in ("lat", "lon", "alt", "gs", "trk", "vs")},
+        cd=SimpleNamespace(confpairs_unique=[frozenset(p) for p in (("D", "C"), ("B", "A"), ("C", "A"))],
+                           lospairs_unique=[frozenset(("D", "B")), frozenset(("B", "A"))]),
+    )
+    traj = {k: [] for k in ("t", "cs", "type", "lat", "lon", "alt", "gs", "trk", "vs")}
+    conflicts = []
+    sim._sample(0.0, traffic, traj, conflicts)
+    assert conflicts == [(0.0, "A", "B", "conflict"), (0.0, "A", "C", "conflict"), (0.0, "C", "D", "conflict"),
+                         (0.0, "A", "B", "los"), (0.0, "B", "D", "los")]

@@ -87,6 +87,17 @@ def test_pair_order_is_canonical():
     assert out["callsign_a"].iloc[0] == "BBB"
 
 
+def test_rows_are_sorted_by_time_and_callsigns():
+    # scipy's query_pairs returns pairs in an order that depends on the process's hash seed; the table must not
+    rng = np.random.default_rng(0)
+    rows = [ac(f"A{k:03d}", t, east_nm=e, alt=35000.0 + 1000.0 * (k % 3))
+            for t in (0, 30) for k, e in enumerate(rng.uniform(0, 60, 40))]
+    out = interactions(pd.DataFrame(rows))
+    assert len(out) > 50
+    keys = ["timestamp", "callsign_a", "callsign_b"]
+    pd.testing.assert_frame_equal(out, out.sort_values(keys).reset_index(drop=True))
+
+
 def test_empty_and_single_aircraft_input():
     single = pair().query("callsign == 'AAA'")
     for df in (single, pair().iloc[0:0]):
