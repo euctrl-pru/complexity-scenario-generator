@@ -112,6 +112,7 @@ def test_flights_table_routes_can_be_rebuilt():
     from csgen.bundle import _flights_frame
     from csgen.compose import compose
     from csgen.config import load_preset, with_overrides
+    from csgen.model import RoutePoint
     from csgen.run import Run
 
     for name in ("holding_stack", "non_nominal_event"):
