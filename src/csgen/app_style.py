@@ -97,6 +97,7 @@ MAP_TOOLTIP = {"text": "{tip}", "style": {
 
 
 # ---------------------------------------------------------------- CSS (only what theming cannot do)
+# No "<" inside the style text, comments included: Streamlit's HTML sanitiser drops the whole sheet then.
 CSS = f"""<style>
 /* Streamlit chrome: toolbar actions, deploy button, menu, decoration bar, footer. The toolbar itself
    stays: it holds the button that reopens a collapsed sidebar. */
@@ -124,8 +125,8 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 .st-key-generate button {{ color: {BG}; font-weight: 600; letter-spacing: .04em; }}
 .st-key-generate button p {{ color: {BG}; }}
 
-/* the map frame */
-.st-key-scope {{ border: 1px solid {LINE}; border-radius: 4px; overflow: hidden; background: {BG}; }}
+/* the map frame (the scopes of a pair are keyed scope_ plus the variant name) */
+.st-key-scope, [class*="st-key-scope_"] {{ border: 1px solid {LINE}; border-radius: 4px; overflow: hidden; background: {BG}; }}
 .st-key-timeline {{ margin-bottom: -.4rem; }}
 
 /* brand + readout bar */
@@ -154,6 +155,7 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 .cs-tile {{ background: {BG}; padding: .5rem .6rem .45rem .6rem; }}
 .cs-tile .v {{ font-family: {MONO}; font-size: 1.15rem; line-height: 1.2; color: {TEXT};
   font-variant-numeric: tabular-nums; }}
+.cs-tiles.wide {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
 .cs-tile .v.alert {{ color: {WARN}; }}
 .cs-tile .k {{ font-size: .62rem; letter-spacing: .1em; text-transform: uppercase; color: {MUTED};
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
@@ -163,6 +165,13 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 .cs-legend span {{ display: inline-flex; align-items: center; gap: .4rem; }}
 .cs-legend i {{ width: .7rem; height: .7rem; border-radius: 2px; border: 1.5px solid; display: inline-block; }}
 .cs-muted {{ color: {MUTED}; font-size: .78rem; }}
+
+/* the variant heading above each scope of a pair */
+.cs-variant {{ display: flex; align-items: baseline; gap: .6rem; margin: .1rem 0 .15rem 0; min-width: 0; }}
+.cs-variant .key {{ font-family: {MONO}; font-weight: 700; font-size: .9rem; color: {ACCENT};
+  border: 1px solid {ACCENT}55; border-radius: 3px; padding: 0 .4rem; }}
+.cs-variant .what {{ font-size: .82rem; color: {TEXT}; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }}
 </style>"""
 
 
@@ -186,14 +195,21 @@ def readout(title: str, cells: list[tuple[str, str]], *, live: bool, now: str | 
     return f'<div class="cs-readout">{"".join(parts)}{state}</div>'
 
 
-def stat_tiles(items: list[tuple[str, int]], alert: frozenset[str] = frozenset()) -> str:
-    """A grid of figure tiles; labels in `alert` are highlighted when their value is non-zero."""
+def stat_tiles(items: list[tuple[str, int | str]], alert: frozenset[str] = frozenset(), *, wide: bool = False) -> str:
+    """A grid of figure tiles (two per row, three when `wide`); labels in `alert` are highlighted when their
+    value is non-zero."""
     tiles = "".join(
         f'<div class="cs-tile"><div class="v{" alert" if k in alert and v else ""}">{escape(str(v))}</div>'
         f'<div class="k" title="{escape(k)}">{escape(k)}</div></div>'
         for k, v in items
     )
-    return f'<div class="cs-tiles">{tiles}</div>'
+    return f'<div class="cs-tiles{" wide" if wide else ""}">{tiles}</div>'
+
+
+def variant_heading(key: str, what: str) -> str:
+    """The heading above one scope of a pair: the variant's name and what it is made of."""
+    return (f'<div class="cs-variant"><span class="key">{escape(key.upper())}</span>'
+            f'<span class="what" title="{escape(what)}">{escape(what)}</span></div>')
 
 
 def legend(drivers: list[str]) -> str:

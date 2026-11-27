@@ -18,7 +18,8 @@ def make_plan(flights, duration_s, seed=0, **options):
 
 
 def eastbound(callsign="STR001", t_entry=0.0, lon0=4.0, block_id="s"):
-    route = [RoutePoint(50.0, lon0, fl=350, mach=0.78), RoutePoint(50.0, lon0 + 1.5)]
+    # ends beyond the airspace's east edge (~7.6E): a route ending inside is deleted at its planned end
+    route = [RoutePoint(50.0, lon0, fl=350, mach=0.78), RoutePoint(50.0, lon0 + 4.0)]
     return Flight(callsign, "A320", t_entry, route, block_id)
 
 

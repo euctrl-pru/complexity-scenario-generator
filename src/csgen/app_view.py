@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Callable, TypeVar
+from typing import TYPE_CHECKING, Callable, NamedTuple, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -15,9 +15,27 @@ from csgen import geo
 if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module free of it
     from csgen.config import ScenarioConfig
     from csgen.model import Airspace, BlockedArea, Hotspot, Plan
-    from csgen.run import Run
+    from csgen.run import Pair, Run
 
 T = TypeVar("T")
+
+
+# The page's results. Defined here, not in the page script: the script is re-run on every interaction, and a
+# class it defines would be a new class each time (an object kept in session state would fail isinstance).
+class Generated(NamedTuple):
+    """A run plus the light map data the sliders redraw from. Shared between sessions: read-only."""
+
+    run: Run
+    points: pd.DataFrame  # track_points(run.trajectories)
+    summary: dict
+
+
+class GeneratedPair(NamedTuple):
+    """A matched pair: each variant's cached `Generated` and the match report. Read-only, like `Generated`."""
+
+    pair: Pair  # the variants' runs, for the zip
+    views: dict[str, Generated]
+    match: dict  # csgen.run.match_report
 
 PATH_EVERY_S = 30
 HOTSPOT_TABLE_COLUMNS = ["id", "drivers", "FL band", "start", "end", "intensity", "aircraft"]
@@ -161,6 +179,21 @@ def timeline_frame(plan: Plan) -> pd.DataFrame:
         for a in plan.blocked_areas
     ]
     return pd.DataFrame(rows, columns=TIMELINE_COLUMNS)
+
+
+def pair_timeline_frame(plans: dict[str, Plan]) -> pd.DataFrame:
+    """`timeline_frame` of each variant's plan, one after the other: ids '<variant>:<id>' and labels
+    '<VARIANT> · <label>', so each bar names its scope; `variant` says which."""
+    frames = []
+    for key, plan in plans.items():
+        f = timeline_frame(plan)
+        f["id"] = [f"{key}:{i}" for i in f["id"]]
+        f["label"] = [f"{key.upper()} · {lbl}" for lbl in f["label"]]
+        f["variant"] = key
+        frames.append(f)
+    if not frames:
+        return pd.DataFrame(columns=TIMELINE_COLUMNS + ["variant"])
+    return pd.concat(frames, ignore_index=True)
 
 
 def hatch_paths(polygon, spacing_nm: float = HATCH_NM) -> list[list[list[float]]]:
@@ -341,15 +374,53 @@ def _modifier_text(m: dict) -> str:
 
 
 def block_rows(cfg: ScenarioConfig) -> pd.DataFrame:
-    """One row of text per block for the read-only parameter table; modifiers as `type(field=value, ...)`."""
+    """One row of text per block for the read-only parameter table; modifiers as `type(field=value, ...)`.
+    A pair's blocks come variant by variant, with a leading `variant` column."""
+    groups = [(None, cfg.blocks)] if cfg.variants is None else list(cfg.variants.items())
     rows = []
-    for b in cfg.blocks:
-        d = b.model_dump(mode="json")
-        mods = d.pop("modifiers", [])
-        row = {k: str(v) for k, v in d.items()}
-        row["modifiers"] = "; ".join(_modifier_text(m) for m in mods)
-        rows.append(row)
+    for key, blocks in groups:
+        for b in blocks:
+            d = b.model_dump(mode="json")
+            mods = d.pop("modifiers", [])
+            row = ({} if key is None else {"variant": key}) | {k: str(v) for k, v in d.items()}
+            row["modifiers"] = "; ".join(_modifier_text(m) for m in mods)
+            rows.append(row)
     return pd.DataFrame(rows)
+
+
+MATCH_LABELS = {"peak_count": "peak aircraft in the airspace", "interaction_pairs": "horizontal interaction pairs"}
+
+
+def variant_captions(cfg: ScenarioConfig) -> dict[str, str]:
+    """A line per variant naming what it is made of: its block types ('stream × 5', 'disorder'), and where
+    both variants have the same blocks, the parameters that tell them apart ('crossing · angle 90')."""
+    out = {}
+    dumps = {k: [b.model_dump(mode="json") for b in blocks] for k, blocks in cfg.variants.items()}
+    same_shape = len({tuple((d["type"], d["id"]) for d in v) for v in dumps.values()}) == 1
+    for key, blocks in dumps.items():
+        types = list(dict.fromkeys(d["type"] for d in blocks))
+        counts = {t: sum(d["type"] == t for d in blocks) for t in types}
+        text = ", ".join(t if n == 1 else f"{t} × {n}" for t, n in counts.items()) or "no blocks"
+        if same_shape:
+            others = [v for k, v in dumps.items() if k != key]
+            diffs = [f"{f} {_short(d[f])}" for i, d in enumerate(blocks) for f in d
+                     if f not in ("id", "type") and any(o[i].get(f) != d[f] for o in others)]
+            if diffs:
+                text += " · " + ", ".join(dict.fromkeys(diffs))
+        out[key] = text
+    return out
+
+
+def _short(v) -> str:
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def match_tiles(report: dict) -> list[tuple[str, str]]:
+    """Stat tiles for a match report: the value per variant, then the relative difference."""
+    items = [(f"{key.upper()}", str(v)) for key, v in report["values"].items()]
+    return items + [("Rel. diff", f"{report['relative_difference']:.1%}")]
 
 
 def config_yaml(cfg: ScenarioConfig) -> str:

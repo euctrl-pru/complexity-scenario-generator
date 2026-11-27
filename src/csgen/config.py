@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from importlib import resources
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import (
@@ -225,7 +226,10 @@ class ScenarioConfig(BaseModel):
     options: OptionsConfig
     blocks: list[SerializeAsAny[BlockBase]]
     blocked_areas: list[BlockedAreaConfig] = []
+    # A matched pair: one run per variant, each with these blocks (then `blocks` must be empty), compared on
+    # `match` (the quantity the two are matched in).
     variants: dict[str, list[SerializeAsAny[BlockBase]]] | None = None
+    match: Literal["peak_count", "interaction_pairs"] | None = None
     evidence: str | None = None  # statistic a preset's acceptance test checks
     meta: dict | None = None  # written into bundles (versions, warnings); ignored by the generator
 
@@ -250,16 +254,54 @@ class ScenarioConfig(BaseModel):
 
     @model_validator(mode="after")
     def _unique_ids(self) -> ScenarioConfig:
-        seen: set[str] = set()
-        for b in self.blocks:
-            if b.id in seen:
-                raise ValueError(f"duplicate block id {b.id!r}")
-            seen.add(b.id)
-        for a in self.blocked_areas:
-            if a.id in seen:
-                raise ValueError(f"{a.id}.id: blocked area id {a.id!r} is already used by a block or another area")
-            seen.add(a.id)
+        _check_unique(self.blocks, self.blocked_areas, where="")
         return self
+
+    @model_validator(mode="after")
+    def _pair(self) -> ScenarioConfig:
+        if self.variants is None:
+            if self.match is not None:
+                raise ValueError("match: only a config with variants is matched")
+            return self
+        if self.blocks:
+            raise ValueError("blocks: must be empty when variants is set (each variant lists its own blocks)")
+        if len(self.variants) != 2:
+            raise ValueError(f"variants: a matched pair has exactly two variants, got {len(self.variants)}")
+        if self.match is None:
+            raise ValueError("match: a config with variants must name the matched quantity "
+                             "(peak_count or interaction_pairs)")
+        for key, blocks in self.variants.items():
+            if not _VARIANT_KEY.fullmatch(key):
+                raise ValueError(f"variants.{key}: a variant name is letters, digits, '_' or '-' "
+                                 "(it names the variant's folder)")
+            _check_unique(blocks, self.blocked_areas, where=f"variants.{key}: ")
+        return self
+
+
+_VARIANT_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _check_unique(blocks: list[BlockBase], areas: list[BlockedAreaConfig], where: str) -> None:
+    """Block ids are unique, and no blocked area reuses a block's or another area's id."""
+    seen: set[str] = set()
+    for b in blocks:
+        if b.id in seen:
+            raise ValueError(f"{where}duplicate block id {b.id!r}")
+        seen.add(b.id)
+    for a in areas:
+        if a.id in seen:
+            raise ValueError(f"{a.id}.id: blocked area id {a.id!r} is already used by a block or another area")
+        seen.add(a.id)
+
+
+def variant_config(cfg: ScenarioConfig, key: str) -> ScenarioConfig:
+    """The single-run config of one variant of a pair: the pair's settings with that variant's blocks."""
+    if cfg.variants is None or key not in cfg.variants:
+        raise ConfigError(f"variants: no variant {key!r}")
+    return cfg.model_copy(deep=True, update={
+        "name": f"{cfg.name}-{key}", "blocks": [b.model_copy(deep=True) for b in cfg.variants[key]],
+        "variants": None, "match": None,
+    })
 
 
 def load_config(source: str | Path | dict) -> ScenarioConfig:

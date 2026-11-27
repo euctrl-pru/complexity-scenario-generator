@@ -1,0 +1,17 @@
+name: matched_interactions
+duration_min: 120
+intensity: 0.5
+evidence: interaction_pairs
+match: interaction_pairs
+airspace: {}
+options: {}
+# Two crossings with the same rate and reference times (same seed, even spacing): each pair of aircraft that
+# reaches the crossing point together interacts once, at 90 deg in a and at 30 deg in b. Aircraft one headway
+# apart stay further than 20 NM at both angles while the headway is above ~230 s (rate below ~15/h), so
+# rate_max 15 keeps the number of horizontal interaction pairs equal across the intensity range.
+blocks: []
+variants:
+  a:
+    - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 90, fl: 350, rate_min: 4, rate_max: 15, main: true}
+  b:
+    - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 30, fl: 350, rate_min: 4, rate_max: 15, main: true}

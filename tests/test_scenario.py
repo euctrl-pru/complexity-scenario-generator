@@ -72,13 +72,21 @@ def test_route_point_level_and_speed_constraints():
 
 def test_del_scheduled_after_planned_end():
     f = one_flight()
+    f.route[2] = RoutePoint(50.0, 6.5)  # beyond the airspace boundary
     cmds = to_commands(make_plan([f]))
     (t_del,) = [t for t, c in cmds if c == "DEL STR001"]
     assert t_del == pytest.approx(t_end(f) + DEL_MARGIN_S, abs=0.01)
 
 
+def test_flight_ending_inside_the_airspace_is_deleted_at_its_planned_end():
+    f = one_flight()  # ends at 50N 6E, inside the 100 NM airspace: flying on would be unplanned traffic
+    (t_del,) = [t for t, c in to_commands(make_plan([f])) if c == "DEL STR001"]
+    assert t_del == pytest.approx(t_end(f), abs=0.01)
+
+
 def test_del_omitted_beyond_duration():
     f = one_flight()
+    f.route[2] = RoutePoint(50.0, 6.5)
     plan = make_plan([f], duration_s=t_end(f) + DEL_MARGIN_S - 10)
     assert not any(c.startswith("DEL") for _, c in to_commands(plan))
 

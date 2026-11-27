@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
+from shapely import contains_xy
 
 INTERACTION_COLUMNS = [
     "timestamp", "callsign_a", "callsign_b", "latitude", "longitude", "altitude",
@@ -128,3 +129,18 @@ def interactions(traj: pd.DataFrame, conflicts: pd.DataFrame | None = None, *,
                 out[col] = [k in keys for k in zip(out["timestamp"], out["callsign_a"], out["callsign_b"])]
     out = out[INTERACTION_COLUMNS]
     return out.astype({k: v for k, v in _DTYPES.items() if v is not object})
+
+
+def peak_in_airspace(traj: pd.DataFrame, polygon) -> int:
+    """Peak number of aircraft simultaneously inside `polygon` ((lon, lat)) over the recorded samples."""
+    if traj.empty:
+        return 0
+    inside = contains_xy(polygon, traj["longitude"].to_numpy(float), traj["latitude"].to_numpy(float))
+    sel = traj[inside]
+    return int(sel.groupby("timestamp")["callsign"].nunique().max()) if len(sel) else 0
+
+
+def horizontal_pairs(inter: pd.DataFrame) -> int:
+    """Number of distinct aircraft pairs with at least one horizontal interaction."""
+    sel = inter[inter["horizontal"]]
+    return len(sel[["callsign_a", "callsign_b"]].drop_duplicates())

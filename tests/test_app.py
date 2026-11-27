@@ -140,6 +140,15 @@ def test_download_is_named_after_config_and_zipped_only_on_demand(monkeypatch):
     assert len(built) == 1
 
 
+def test_a_second_session_gets_the_cached_run():
+    first = _app(duration_min=6)  # a duration no other test uses
+    first.button(key="generate").click().run()
+    second = _app(duration_min=6)
+    second.button(key="generate").click().run()  # a cache hit in another session (and so another page run)
+    assert not second.exception and not second.error and _results_shown(second)
+    assert second.session_state["generated"] is first.session_state["generated"]
+
+
 def test_progress_bar_is_driven_by_the_simulation(monkeypatch):
     updates = _record(monkeypatch, "progress")
     at = _app(duration_min=11)  # a duration no other test uses, so the simulation really runs
@@ -238,3 +247,87 @@ def test_app_draws_blocked_areas_and_shows_the_wind(monkeypatch):
 def _records(layer):
     data = layer.data
     return data.to_dict("records") if hasattr(data, "to_dict") else list(data or [])
+
+
+# --- matched pairs --------------------------------------------------------------------------------------
+
+def _pair_app(duration_min=15, preset="matched_interactions"):
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.selectbox(key="preset").set_value(preset).run()
+    at.number_input(key="duration_min").set_value(duration_min)
+    return at
+
+
+def _pair_shown(at, keys=("a", "b")):
+    return all(_shown(at, k) for k in ("match", "timeline", "legend", "t_min")) and all(
+        _shown(at, f"{part}_{k}") for k in keys for part in ("scope", "stats"))
+
+
+def test_pair_preset_empty_state_shows_both_scopes():
+    at = _pair_app()
+    assert not at.exception and not at.error
+    assert _shown(at, "scope_a") and _shown(at, "scope_b") and _shown(at, "empty_prompt")
+    assert not _shown(at, "scope") and not _shown(at, "match")
+
+
+def test_pair_shows_two_scopes_one_clock_and_the_match(monkeypatch):
+    generated = _record(monkeypatch, "pydeck_chart")
+    at = _pair_app()
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error and _pair_shown(at)
+    assert not _shown(at, "scope") and not _shown(at, "stats")
+    result = at.session_state["generated"]
+    assert set(result.views) == {"a", "b"} and result.match["quantity"] == "interaction_pairs"
+    assert [v.run.config.seed for v in result.views.values()] == [result.pair.config.seed] * 2
+    html = " ".join(str(h.proto) for h in at.get("html"))
+    assert "Rel. diff" in html and "horizontal interaction pairs" in html
+    # one time slider drives both scopes, without re-simulating
+    generated.clear()
+    at.slider(key="t_min").set_value(5).run()
+    assert not at.exception and _pair_shown(at) and len(generated) == 2
+    assert at.session_state["generated"] is result
+
+
+def test_pair_runs_are_cached_one_entry_per_variant(monkeypatch):
+    calls = []
+    real = run_module.generate
+    monkeypatch.setattr(run_module, "generate", lambda cfg, **k: calls.append(cfg.name) or real(cfg, **k))
+    at = _pair_app(duration_min=13)  # a duration no other test uses, so both variants really run
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error
+    assert calls == ["matched_interactions-a", "matched_interactions-b"]
+    at.button(key="generate").click().run()  # both variants come from the cache
+    assert calls == ["matched_interactions-a", "matched_interactions-b"]
+
+
+def test_pair_cap_message_names_the_variant(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "15")
+    simulated = []
+    monkeypatch.setattr(run_module, "generate", lambda *a, **k: simulated.append(a))
+    at = _pair_app(preset="matched_density")
+    at.button(key="generate").click().run()
+    assert not at.exception
+    assert len(at.error) == 1 and at.error[0].value.startswith("Variant a of this pair plans")
+    assert "csgen generate matched_density" in at.error[0].value
+    assert simulated == [] and "generated" not in at.session_state  # nothing simulated before the check
+
+
+def test_pair_download_zips_both_variants_on_demand(monkeypatch):
+    downloads = _record(monkeypatch, "download_button")
+    at = _pair_app()
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error, [e.value for e in at.error]
+    (args, kwargs), = downloads
+    assert kwargs["file_name"] == "matched_interactions-seed0.zip" and callable(kwargs["data"])
+    with zipfile.ZipFile(io.BytesIO(kwargs["data"]())) as z:
+        names = set(z.namelist())
+    assert {"match.json", "config.yaml", "a/labels.geojson", "b/labels.geojson"} <= names and len(names) == 16
+
+
+def test_autorun_generates_a_pair():
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.query_params["autorun"] = "1"
+    at.query_params["preset"] = "matched_interactions"
+    at.run()
+    assert not at.exception and not at.error and _pair_shown(at)

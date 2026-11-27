@@ -2,7 +2,7 @@ import pytest
 
 from csgen.config import (
     BlockBase, ConfigError, check_fl, check_point, effective_intensity, lerp, list_presets,
-    load_config, load_preset, register_block, with_overrides,
+    load_config, load_preset, register_block, variant_config, with_overrides,
 )
 
 
@@ -63,9 +63,43 @@ def test_intensity_range_names_block():
         load_config(base([{"type": "dummy", "id": "a", "intensity": 1.5}]))
 
 
+def pair(variants, **kw):
+    return {**base(), "match": "peak_count", "variants": variants, **kw}
+
+
 def test_variants_use_block_registry():
-    cfg = load_config({**base(), "variants": {"v": [{"type": "dummy", "id": "x"}]}})
+    cfg = load_config(pair({"v": [{"type": "dummy", "id": "x"}], "w": [{"type": "dummy", "id": "x"}]}))
     assert isinstance(cfg.variants["v"][0], DummyBlock)
+    assert cfg.match == "peak_count"
+
+
+def test_block_ids_unique_within_each_variant():
+    with pytest.raises(ConfigError, match=r"variants\.w: duplicate block id 'y'"):
+        load_config(pair({"v": [{"type": "dummy", "id": "y"}],
+                          "w": [{"type": "dummy", "id": "y"}, {"type": "dummy", "id": "y"}]}))
+
+
+@pytest.mark.parametrize("raw, field", [
+    (pair({"v": [{"type": "dummy", "id": "x"}]}), "variants"),  # one variant is not a pair
+    (pair({"v": [], "w": []}, match=None), "match"),  # a pair must name its matched quantity
+    ({**base(), "match": "peak_count"}, "match"),  # match without variants
+    (pair({"v": [], "w": []}, match="aircraft"), "match"),
+    (pair({"v": [], "bad name": []}), "variants"),
+])
+def test_pair_validation(raw, field):
+    with pytest.raises(ConfigError, match=rf"^{field}"):
+        load_config(raw)
+
+
+def test_variant_config_is_a_single_run_config():
+    cfg = load_config(pair({"a": [{"type": "dummy", "id": "x", "fl": 310}], "b": [{"type": "dummy", "id": "x"}]},
+                           seed=4))
+    a = variant_config(cfg, "a")
+    assert (a.name, a.seed, a.variants, a.match) == ("t-a", 4, None, None)
+    assert [b.fl for b in a.blocks] == [310]
+    a.blocks[0].fl = 320
+    assert cfg.variants["a"][0].fl == 310  # a copy
+    assert load_config(a.model_dump(mode="json")) == a
 
 
 def test_point_outside_airspace_names_block_and_field():

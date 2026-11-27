@@ -70,6 +70,17 @@ def test_disorder_points_tracks_and_levels_are_random_inside_the_region():
     assert len({f.route[0].fl for f in plan.flights}) == 5
 
 
+def test_disorder_even_times_spread_evenly_over_the_run():
+    plan = plan_for(disorder(times="even"), intensity=0.0)  # 20 aircraft over 2 h, one every 360 s
+    assert len(plan.flights) == 20
+    # time at the random point (route[1]) of the flights not warm-started past it
+    t_ref = sorted(timing.leg_times(f)[1] for f in plan.flights if len(f.route) == 3)
+    expected = (np.arange(20) + 0.5) * 360
+    assert len(t_ref) >= 15
+    assert all(np.abs(expected - t).min() < 1.0 for t in t_ref)
+    assert plan.hotspots[0].params["times"] == "even"
+
+
 def test_disorder_is_deterministic_per_seed():
     def routes(seed):
         return [(f.callsign, f.t_entry, [(p.lat, p.lon, p.fl) for p in f.route])

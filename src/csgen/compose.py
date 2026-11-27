@@ -14,12 +14,23 @@ from shapely.geometry import Point, Polygon
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
 from csgen.check import planned_conflicts
+from csgen.timing import t_end
 from csgen.reroute import (
     RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots, rejoin_time,
 )
 
 EXTEND_NM = 20  # routes start and end this far outside the boundary
-DEL_MARGIN_S = 300
+DEL_MARGIN_S = 300  # a flight is deleted this long after its planned end (slack for the simulator running late)
+
+
+def t_delete(flight: Flight, airspace: Airspace, wind: Wind | None) -> float:
+    """When the simulator deletes the flight: DEL_MARGIN_S after its planned end, or at the planned end when
+    its route ends inside the airspace (a disorder region's chord), where flying on past its last point would
+    put unplanned traffic in the scored airspace."""
+    last = flight.route[-1]
+    inside = airspace.polygon.contains(Point(last.lon, last.lat))
+    return t_end(flight, wind) + (0.0 if inside else DEL_MARGIN_S)
+
 
 _VOWELS = set("AEIOU")
 

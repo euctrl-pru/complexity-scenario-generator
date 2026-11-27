@@ -31,6 +31,9 @@ class DisorderConfig(BlockBase):
     per_h_max: float = 120
     mach: float = 0.78
     typecode: str = "B738"  # holds FL370 at M0.78 in minisky; the A320 tops out near FL363
+    # Times at the random points: uniformly random, or evenly spread over the run (which keeps the number of
+    # aircraft in the region steady, e.g. to match another run's density).
+    times: Literal["random", "even"] = "random"
 
 
 def _region_size(cfg: ScenarioConfig, block: DisorderConfig) -> tuple[float, float]:
@@ -85,8 +88,8 @@ def _local_to_latlon(ctx: Ctx, poly: Polygon) -> Polygon:
 
 @register("disorder", validate=_validate)
 def build_disorder(cfg: DisorderConfig, ctx: Ctx) -> BlockOutput:
-    """Each aircraft: a uniformly random point in the region, track and level, and a uniformly random time
-    at that point. Its route is the region's chord through the point, extended EXTEND_NM at both ends."""
+    """Each aircraft: a uniformly random point in the region, track and level, and a time at that point
+    (uniformly random, or evenly spread with `times: even`). Its route is the region's chord through the point, extended EXTEND_NM at both ends."""
     rate = cfg.per_h
     if rate is None:
         rate = lerp(cfg.per_h_min, cfg.per_h_max, effective_intensity(ctx.cfg, cfg))
@@ -97,7 +100,10 @@ def build_disorder(cfg: DisorderConfig, ctx: Ctx) -> BlockOutput:
     ys = ctx.rng.uniform(miny, maxy, n)
     tracks = ctx.rng.uniform(0.0, 360.0, n)
     levels = ctx.rng.choice(np.asarray(cfg.fls), n)
-    t_ref = ctx.rng.uniform(0.0, ctx.duration_s, n)
+    if cfg.times == "random":
+        t_ref = ctx.rng.uniform(0.0, ctx.duration_s, n)
+    else:
+        t_ref = (np.arange(n) + 0.5) * (ctx.duration_s / max(n, 1))
     flights = []
     for x, y, track, fl, t in zip(xs, ys, tracks, levels, t_ref):
         enter, leave = region_chord(local_region, (x, y), track)
@@ -113,7 +119,7 @@ def build_disorder(cfg: DisorderConfig, ctx: Ctx) -> BlockOutput:
         fl_min=min(cfg.fls) - HOTSPOT_FL_MARGIN, fl_max=max(cfg.fls) + HOTSPOT_FL_MARGIN,
         t_start=0.0, t_end=ctx.duration_s, intensity=effective_intensity(ctx.cfg, cfg),
         params={"center": list(cfg.center), "width_nm": w, "height_nm": h, "fls": list(cfg.fls),
-                "per_h": rate, "mach": cfg.mach},
+                "per_h": rate, "mach": cfg.mach, "times": cfg.times},
         callsigns=[f.callsign for f in flights],
     )
     return BlockOutput(flights, [hotspot])

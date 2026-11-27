@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from csgen.compose import DEL_MARGIN_S
+from csgen.compose import t_delete
 from csgen.geo import bearing_deg
 from csgen.model import Flight, Plan, RoutePoint, Wind
 from csgen.timing import leg_times, t_end
@@ -92,7 +92,7 @@ def to_commands(plan: Plan) -> list[tuple[float, str]]:
         cmds.append((0.0, f"WIND {lat:.5f} {lon:.5f} {o.wind.direction_deg:g} {o.wind.speed_kt:g}KT"))
     for f in plan.flights:
         cmds += _flight_commands(f, o.wind)
-        t_del = t_end(f, o.wind) + DEL_MARGIN_S
+        t_del = t_delete(f, plan.airspace, o.wind)
         if t_del <= plan.duration_s:
             cmds.append((t_del, f"DEL {f.callsign}"))
     cmds = [(round(t, 2), c) for t, c in cmds]

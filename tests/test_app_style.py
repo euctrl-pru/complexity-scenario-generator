@@ -34,6 +34,19 @@ def test_html_helpers_escape_text():
     assert "12" in tiles and "&lt;b&gt;" in tiles and "<b>" not in tiles
     legend = app_style.legend(["crossing", "vertical"])
     assert app_style.DRIVER_COLOURS["crossing"] in legend and "vertical" in legend
+    heading = app_style.variant_heading("a", "<i>crossing</i>")
+    assert ">A<" in heading and "&lt;i&gt;" in heading and "<i>" not in heading
+
+
+def test_css_has_no_markup_inside_the_style():
+    body = app_style.CSS.removeprefix("<style>").removesuffix("</style>")
+    assert "<" not in body  # the sanitiser behind st.html drops a style element whose text holds "<"
+
+
+def test_wide_tiles_use_three_columns():
+    assert 'class="cs-tiles wide"' in app_style.stat_tiles([("A", "1")], wide=True)
+    assert 'class="cs-tiles"' in app_style.stat_tiles([("A", "1")])
+    assert ".cs-tiles.wide" in app_style.CSS
 
 
 def test_app_style_does_not_import_streamlit():

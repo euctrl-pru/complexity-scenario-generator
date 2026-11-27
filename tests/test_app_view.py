@@ -136,8 +136,31 @@ def test_config_yaml_round_trips(name):
 def test_block_rows_one_text_row_per_block(name):
     cfg = load_preset(name)
     rows = app_view.block_rows(cfg)
-    assert list(rows["id"]) == [b.id for b in cfg.blocks]
+    if cfg.variants is None:
+        assert list(rows["id"]) == [b.id for b in cfg.blocks]
+    else:  # a pair: variant by variant
+        assert list(zip(rows["variant"], rows["id"])) == [(k, b.id) for k, bs in cfg.variants.items() for b in bs]
     assert all(isinstance(v, str) for v in rows.to_numpy().ravel() if v == v)
+
+
+def test_variant_captions_name_the_blocks_and_what_differs():
+    assert app_view.variant_captions(load_preset("matched_density")) == {"a": "stream × 5", "b": "disorder"}
+    assert app_view.variant_captions(load_preset("matched_interactions")) == {
+        "a": "crossing · angle 90", "b": "crossing · angle 30"}
+
+
+def test_match_tiles():
+    report = {"quantity": "peak_count", "values": {"a": 60, "b": 57}, "relative_difference": 0.05}
+    assert app_view.match_tiles(report) == [("A", "60"), ("B", "57"), ("Rel. diff", "5.0%")]
+    assert set(app_view.MATCH_LABELS) == {"peak_count", "interaction_pairs"}
+
+
+def test_pair_timeline_frame_prefixes_each_variant(crossing_run):
+    frame = app_view.pair_timeline_frame({"a": crossing_run.plan, "b": crossing_run.plan})
+    n = len(crossing_run.plan.hotspots)
+    assert list(frame["variant"]) == ["a"] * n + ["b"] * n
+    assert frame["id"].is_unique and frame["id"].iloc[0] == "a:crossing"
+    assert frame["label"].iloc[-1] == "B · crossing"
 
 
 def test_block_rows_show_modifiers_compactly():

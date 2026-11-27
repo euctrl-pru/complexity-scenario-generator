@@ -8,7 +8,7 @@ from pathlib import Path
 
 from csgen.bundle import write_bundle
 from csgen.config import ConfigError, list_presets, load_config, load_preset, with_overrides
-from csgen.run import generate
+from csgen.run import generate, generate_pair, match_report
 from csgen.sim import SimError
 
 
@@ -51,15 +51,29 @@ def _generate(args: argparse.Namespace) -> int:
         duration_min=args.duration_min, resolution=args.resolution,
     )
     progress = _progress if sys.stderr.isatty() else None
-    run = generate(cfg, progress=progress)
     out = args.out or Path("runs") / f"{cfg.name}-seed{cfg.seed}"
+    if cfg.variants is not None:
+        pair = generate_pair(cfg, progress=progress)
+        path = write_bundle(pair, out, args.format)
+        print(f"bundle: {path}")
+        for key, run in pair.items():
+            _print_run(run, prefix=f"{key}: ")
+        report = match_report(pair, cfg.match)
+        values = ", ".join(f"{k} {v}" for k, v in report["values"].items())
+        print(f"match: {report['quantity']}: {values}; relative difference {report['relative_difference']:.3f}")
+        return 0
+    run = generate(cfg, progress=progress)
     path = write_bundle(run, out, args.format)
     print(f"bundle: {path}")
-    print(f"aircraft: {len(run.plan.flights)}")
-    print(f"interactions: {len(run.interactions)}")
-    for w in run.warnings:
-        print(f"warning: {w}")
+    _print_run(run)
     return 0
+
+
+def _print_run(run, prefix: str = "") -> None:
+    print(f"{prefix}aircraft: {len(run.plan.flights)}")
+    print(f"{prefix}interactions: {len(run.interactions)}")
+    for w in run.warnings:
+        print(f"{prefix}warning: {w}")
 
 
 def main(argv: list[str] | None = None) -> int:
