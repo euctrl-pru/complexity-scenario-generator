@@ -148,6 +148,9 @@ header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
 /* section labels */
 .cs-label {{ font-size: .66rem; letter-spacing: .14em; text-transform: uppercase; color: {MUTED};
   font-weight: 600; margin: .35rem 0 .1rem 0; display: flex; align-items: center; gap: .5rem; }}
+.cs-info {{ font-size: .8rem; letter-spacing: 0; opacity: .75; }}
+.cs-info:hover {{ opacity: 1; color: {TEXT}; }}
+.cs-info, .cs-readout [title], .cs-tile[title], .cs-legend [title] {{ cursor: help; }}
 .cs-label::after {{ content: ""; flex: 1; height: 1px; background: {LINE}; }}
 
 /* stat tiles */
@@ -182,26 +185,41 @@ def brand() -> str:
             '<span class="cs-name">complexity scenario generator</span></div>')
 
 
-def section(label: str) -> str:
-    return f'<div class="cs-label">{escape(label)}</div>'
+def _tip(text: str | None) -> str:
+    """A `title` attribute: the browser's hover tooltip (the CSS gives such elements a help cursor)."""
+    return f' title="{escape(text)}"' if text else ""
 
 
-def readout(title: str, cells: list[tuple[str, str]], *, live: bool, now: str | None = None) -> str:
-    """The bar above the map: scenario title, key/value readouts, the 'now' clock, a state badge."""
-    parts = [f'<span class="title">{escape(title)}</span>']
-    parts += [f'<span><span class="k">{escape(k)}</span>{escape(v)}</span>' for k, v in cells]
+def section(label: str, tip: str | None = None) -> str:
+    """A section heading; with `tip`, an info mark that explains the section on hover."""
+    mark = f'<span class="cs-info"{_tip(tip)}>ⓘ</span>' if tip else ""
+    return f'<div class="cs-label"><span>{escape(label)}</span>{mark}</div>'
+
+
+def readout(title: str, cells: list[tuple[str, str]], *, live: bool, now: str | None = None,
+            tips: dict[str, str] | None = None, title_tip: str | None = None) -> str:
+    """The bar above the map: scenario title, key/value readouts, the 'now' clock, a state badge. `tips`
+    explains a readout on hover, by its key; `title_tip` the scenario."""
+    tips = tips or {}
+    parts = [f'<span class="title"{_tip(title_tip)}>{escape(title)}</span>']
+    parts += [f'<span{_tip(tips.get(k))}><span class="k">{escape(k)}</span>{escape(v)}</span>' for k, v in cells]
     if now is not None:
-        parts.append(f'<span><span class="k">Now</span><span class="now">{escape(now)}</span></span>')
-    state = '<span class="cs-state live">SIMULATED</span>' if live else '<span class="cs-state">STANDBY</span>'
+        parts.append(f'<span{_tip(tips.get("Now"))}><span class="k">Now</span>'
+                     f'<span class="now">{escape(now)}</span></span>')
+    state = ('<span class="cs-state live" title="This traffic was flown by the simulator.">'
+             'SIMULATED</span>' if live else
+             '<span class="cs-state" title="Nothing simulated yet: press Generate.">STANDBY</span>')
     return f'<div class="cs-readout">{"".join(parts)}{state}</div>'
 
 
-def stat_tiles(items: list[tuple[str, int | str]], alert: frozenset[str] = frozenset(), *, wide: bool = False) -> str:
+def stat_tiles(items: list[tuple[str, int | str]], alert: frozenset[str] = frozenset(), *, wide: bool = False,
+               tips: dict[str, str] | None = None) -> str:
     """A grid of figure tiles (two per row, three when `wide`); labels in `alert` are highlighted when their
-    value is non-zero."""
+    value is non-zero. `tips` explains a tile on hover, by its label."""
+    tips = tips or {}
     tiles = "".join(
-        f'<div class="cs-tile"><div class="v{" alert" if k in alert and v else ""}">{escape(str(v))}</div>'
-        f'<div class="k" title="{escape(k)}">{escape(k)}</div></div>'
+        f'<div class="cs-tile"{_tip(tips.get(k, k))}><div class="v{" alert" if k in alert and v else ""}">'
+        f'{escape(str(v))}</div><div class="k">{escape(k)}</div></div>'
         for k, v in items
     )
     return f'<div class="cs-tiles{" wide" if wide else ""}">{tiles}</div>'
@@ -213,11 +231,13 @@ def variant_heading(key: str, what: str) -> str:
             f'<span class="what" title="{escape(what)}">{escape(what)}</span></div>')
 
 
-def legend(drivers: list[str]) -> str:
+def legend(drivers: list[str], tips: dict[str, str] | None = None) -> str:
+    """The drivers present, as colour chips; `tips` explains a driver on hover."""
     if not drivers:
         return '<div class="cs-muted">No hotspots in this scenario.</div>'
+    tips = tips or {}
     chips = "".join(
-        f'<span><i style="border-color:{driver_colour(d)};background:{driver_colour(d)}33"></i>{escape(d)}</span>'
+        f'<span{_tip(tips.get(d))}><i style="border-color:{driver_colour(d)};background:{driver_colour(d)}33"></i>{escape(d)}</span>'
         for d in drivers
     )
     return f'<div class="cs-legend">{chips}</div>'

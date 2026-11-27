@@ -460,6 +460,13 @@ def block_rows(cfg: ScenarioConfig) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def block_types(cfg: ScenarioConfig) -> tuple[list[str], list[str]]:
+    """The block types and the modifier types a config uses (all variants of a pair), each once, in order."""
+    blocks = cfg.blocks if cfg.variants is None else [b for v in cfg.variants.values() for b in v]
+    return (list(dict.fromkeys(b.type for b in blocks)),
+            list(dict.fromkeys(m.type for b in blocks for m in b.modifiers)))
+
+
 MATCH_LABELS = {"peak_count": "peak aircraft in the airspace", "interaction_pairs": "horizontal interaction pairs"}
 
 

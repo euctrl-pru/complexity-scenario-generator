@@ -13,11 +13,13 @@ import math
 import os
 import threading
 from datetime import timedelta
+from html import escape
 
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
+from csgen import app_help as hlp
 from csgen import app_style as sty
 from csgen import app_view
 from csgen import run as csrun
@@ -245,21 +247,29 @@ if "preset" not in st.session_state:  # a session's first load
 
 with st.sidebar:
     st.html(sty.brand())
-    st.html(sty.section("Scenario"))
-    st.selectbox("Preset", presets, key="preset", on_change=_on_preset_change)
-    st.slider("Intensity", 0.0, 1.0, step=0.05, key="intensity")
+    with st.popover("Guide: how to read this app", key="guide", width="stretch"):
+        for tab, (_, text) in zip(st.tabs([title for title, _ in hlp.guide_sections()]), hlp.guide_sections()):
+            tab.markdown(text)
+    st.html(sty.section("Scenario", hlp.SECTIONS["Scenario"]))
+    st.selectbox("Preset", presets, key="preset", on_change=_on_preset_change, help=hlp.CONTROLS["preset"])
+    with st.container(key="preset_line"):
+        st.html(f'<div class="cs-muted">{escape(hlp.preset_line(st.session_state["preset"]))}</div>')
+    st.slider("Intensity", 0.0, 1.0, step=0.05, key="intensity",
+              help=hlp.intensity_help(st.session_state["preset"]))
     c_seed, c_dur = st.columns(2)
-    c_seed.number_input("Seed", min_value=0, step=1, key="seed")
-    c_dur.number_input("Duration (min)", min_value=5, max_value=24 * 60, step=5, key="duration_min")
-    st.toggle("Conflict resolution", key="resolution")
+    c_seed.number_input("Seed", min_value=0, step=1, key="seed", help=hlp.CONTROLS["seed"])
+    c_dur.number_input("Duration", min_value=5, max_value=24 * 60, step=5, key="duration_min",
+                       help=hlp.CONTROLS["duration"])
+    st.toggle("Conflict resolution", key="resolution", help=hlp.CONTROLS["resolution"])
     preset = load_preset(st.session_state["preset"])
     with st.expander("Block parameters"):
+        st.caption(hlp.CONTROLS["blocks"])
         st.dataframe(app_view.block_rows(preset), hide_index=True)
+        st.markdown(hlp.blocks_help(*app_view.block_types(preset)))
     with st.expander("Advanced (YAML)"):
-        st.text_area("Config", key="yaml", height=360,
-                     help="Edit to combine blocks freely. Seed, intensity, duration and resolution "
-                          "from the controls above still apply.")
-    clicked = st.button("Generate", key="generate", type="primary", width="stretch") or autorun
+        st.text_area("Config", key="yaml", height=360, help=hlp.CONTROLS["yaml"])
+    clicked = st.button("Generate", key="generate", type="primary", width="stretch",
+                        help=hlp.CONTROLS["generate"]) or autorun
 
 # ---------------------------------------------------------------- generate
 def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
@@ -362,13 +372,15 @@ def _timeline_and_sliders(frame: pd.DataFrame, plan, t_min: int) -> None:
     timeline_col, levels_col = st.columns([5, 1], gap="medium", vertical_alignment="bottom")
     with timeline_col:
         with st.container(key="timeline"):
+            st.html(sty.section("Timeline", hlp.SECTIONS["Timeline"]))
             if frame.empty:
                 st.html('<div class="cs-muted">No hotspots planned.</div>')
             else:
                 st.altair_chart(sty.timeline_chart(frame, t_min, duration_min), theme=None, width="stretch")
         st.slider("Time (minutes from start)", 0, duration_min, key="t_min", format="T+%d",
-                  label_visibility="collapsed")
-    levels_col.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, step=5, key="fl_range")
+                  label_visibility="collapsed", help=hlp.CONTROLS["time"])
+    levels_col.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, step=5, key="fl_range",
+                      help=hlp.CONTROLS["levels"])
 
 
 def _hotspots_and_checks(run, title_prefix: str = "", stacked: bool = False) -> None:
@@ -376,17 +388,18 @@ def _hotspots_and_checks(run, title_prefix: str = "", stacked: bool = False) -> 
     plan = run.plan
     table_col, warn_col = (st.container(), st.container()) if stacked else st.columns([3, 2], gap="large")
     with table_col:
-        st.html(sty.section(f"{title_prefix}Hotspots"))
+        st.html(sty.section(f"{title_prefix}Hotspots", hlp.SECTIONS["Hotspots"]))
         table = app_view.hotspot_table(plan)
         first = [h.drivers[0] for h in plan.hotspots]
         st.dataframe(
             table.style.apply(lambda _: [f"color: {sty.driver_colour(d)}" for d in first], subset=["id"])
             .format({"intensity": "{:.2f}"}),
             hide_index=True, width="stretch",
+            column_config={c: st.column_config.Column(help=text) for c, text in hlp.HOTSPOT_COLUMNS.items()},
         )
     with warn_col:
         n = len(run.warnings)
-        st.html(sty.section(f"{title_prefix}Checks · {n} warning{'s' if n != 1 else ''}"))
+        st.html(sty.section(f"{title_prefix}Checks · {n} warning{'s' if n != 1 else ''}", hlp.SECTIONS["Checks"]))
         if run.warnings:
             for w in run.warnings:
                 st.warning(w)
@@ -400,7 +413,7 @@ def _run_tiles(s: dict, wide: bool = False) -> str:
     return sty.stat_tiles(
         [("Aircraft", s["aircraft"]), ("Peak", s["peak_in_airspace"]), ("Interacting pairs", s["interactions"]),
          ("Conflicts", s["conflicts"]), ("LoS", s["los"]), ("Warnings", s["warnings"])],
-        alert=frozenset({"LoS", "Warnings"}), wide=wide)
+        alert=frozenset({"LoS", "Warnings"}), wide=wide, tips=hlp.FIGURES)
 
 
 def _download(shown: dict, cfg) -> None:
@@ -410,13 +423,15 @@ def _download(shown: dict, cfg) -> None:
         "Download scenario (.zip)", data=functools.partial(_zip, shown["keys"], shown["config"]),
         file_name=f"{cfg.name}-seed{cfg.seed}.zip",
         mime="application/zip", key="download", on_click="ignore", width="stretch",
+        help=hlp.CONTROLS["download"],
     )
 
 
 def _legend(plans) -> None:
-    st.html(sty.section("Drivers"))
+    st.html(sty.section("Drivers", hlp.SECTIONS["Drivers"]))
     with st.container(key="legend"):
-        st.html(sty.legend(list(dict.fromkeys(d for plan in plans for h in plan.hotspots for d in h.drivers))))
+        st.html(sty.legend(list(dict.fromkeys(d for plan in plans for h in plan.hotspots for d in h.drivers)),
+                           tips=hlp.DRIVERS))
 
 
 def _airspace_of(cfg) -> Airspace:
@@ -438,7 +453,7 @@ def _placeholder(cfg, message: str, live: bool) -> None:
              else ("Blocks", str(len(cfg.blocks))))
     readout_slot.html(sty.readout(cfg.name, [
         ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"), parts,
-        ("Mode", _mode())], live=live))
+        ("Mode", _mode())], live=live, tips=hlp.READOUT, title_tip=hlp.preset_line(cfg.name) or None))
     if cfg.variants is None:
         _map(airspace, [_message_layer(airspace, message)])
     else:
@@ -499,16 +514,18 @@ if shown["config"] is not None:
         ("Seed", str(cfg.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
         ("Match", app_view.MATCH_LABELS[cfg.match]), *([("Wind", wind)] if wind else []),
         ("In view", " · ".join(f"{k.upper()} {n}" for k, n in in_view.items()) + " ac"), ("Mode", _mode())],
-        live=True, now=_clock(first, t_min)))
+        live=True, now=_clock(first, t_min), tips=hlp.READOUT, title_tip=hlp.preset_line(cfg.name) or None))
     _timeline_and_sliders(app_view.pair_timeline_frame({k: v.run.plan for k, v in views.items()}), first, t_min)
     for col, (key, view) in zip(st.columns(len(views), gap="large"), views.items()):
         with col:
             _hotspots_and_checks(view.run, f"{key.upper()} · ", stacked=True)
     with st.sidebar:
         report = shown["match"]
-        st.html(sty.section(f"Match · {app_view.MATCH_LABELS[report['quantity']]}"))
+        st.html(sty.section(f"Match · {app_view.MATCH_LABELS[report['quantity']]}", hlp.SECTIONS["Match"]))
         with st.container(key="match"):
-            st.html(sty.stat_tiles(app_view.match_tiles(report), wide=True))
+            matched = app_view.MATCH_LABELS[report["quantity"]]
+            st.html(sty.stat_tiles(app_view.match_tiles(report), wide=True, tips=hlp.FIGURES | {
+                key.upper(): f"Variant {key.upper()}: {matched}." for key in report["values"]}))
         _download(shown, cfg)
         _legend([v.run.plan for v in views.values()])
     st.stop()
@@ -523,12 +540,12 @@ wind = app_view.wind_text(plan)
 readout_slot.html(sty.readout(run.config.name, [
     ("Seed", str(run.config.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
     *([("Wind", wind)] if wind else []), ("In view", f"{in_view} ac"), ("Mode", _mode())],
-    live=True, now=_clock(plan, t_min)))
+    live=True, now=_clock(plan, t_min), tips=hlp.READOUT, title_tip=hlp.preset_line(run.config.name) or None))
 _timeline_and_sliders(app_view.timeline_frame(plan), plan, t_min)
 _hotspots_and_checks(run)
 
 with st.sidebar:
-    st.html(sty.section("Run"))
+    st.html(sty.section("Run", hlp.SECTIONS["Run"]))
     with st.container(key="stats"):
         st.html(_run_tiles(generated.summary))
     _download(shown, run.config)
