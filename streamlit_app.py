@@ -305,7 +305,18 @@ def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
     return {"keys": keys, "config": cfg, "match": csrun.match_report(runs, cfg.match)}
 
 
+# The bar above the map is filled only after the map is drawn (it counts the aircraft in view). Until then it
+# keeps the previous run's bar: a blank slot would let the map jump up and back on every frame while playing.
 readout_slot = st.empty()
+if "readout_html" in st.session_state:
+    readout_slot.html(st.session_state["readout_html"])
+
+
+def _readout(html: str) -> None:
+    st.session_state["readout_html"] = html
+    readout_slot.html(html)
+
+
 if clicked:
     st.session_state.pop("shown", None)
     edited = st.session_state["yaml"] != app_view.config_yaml(preset)
@@ -487,7 +498,7 @@ def _placeholder(cfg, message: str, live: bool) -> None:
     airspace = _airspace_of(cfg)
     parts = (("Variants", ", ".join(cfg.variants)) if cfg.variants is not None
              else ("Blocks", str(len(cfg.blocks))))
-    readout_slot.html(sty.readout(cfg.name, [
+    _readout(sty.readout(cfg.name, [
         ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"), parts,
         ("Mode", _mode())], live=live, tips=hlp.READOUT, title_tip=hlp.preset_line(cfg.name) or None))
     if cfg.variants is None:
@@ -547,7 +558,7 @@ if shown["config"] is not None:
             with st.container(key=f"stats_{key}"):
                 st.html(_run_tiles(view.summary, wide=True))
     wind = app_view.wind_text(first)
-    readout_slot.html(sty.readout(cfg.name, [
+    _readout(sty.readout(cfg.name, [
         ("Seed", str(cfg.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
         ("Match", app_view.MATCH_LABELS[cfg.match]), *([("Wind", wind)] if wind else []),
         ("In view", " · ".join(f"{k.upper()} {n}" for k, n in in_view.items()) + " ac"), ("Mode", _mode())],
@@ -574,7 +585,7 @@ plan = run.plan
 fl_range = tuple(st.session_state.get("fl_range", (plan.airspace.fl_min, plan.airspace.fl_max)))
 in_view = _scope(generated, t_min, fl_range)
 wind = app_view.wind_text(plan)
-readout_slot.html(sty.readout(run.config.name, [
+_readout(sty.readout(run.config.name, [
     ("Seed", str(run.config.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
     *([("Wind", wind)] if wind else []), ("In view", f"{in_view} ac"), ("Mode", _mode())],
     live=True, now=_clock(plan, t_min), tips=hlp.READOUT, title_tip=hlp.preset_line(run.config.name) or None))

@@ -578,3 +578,22 @@ def test_simulation_failure_is_one_error_box(monkeypatch):
     assert len(at.error) == 1
     assert at.error[0].value == "The simulation failed: minisky failed: ValueError: NaN (while stepping at T+125 s)"
     assert not _shown(at, "stats") and "shown" not in at.session_state
+
+
+def test_the_readout_stays_up_while_the_map_is_redrawn(monkeypatch):
+    """Each frame of the animation is a rerun. The bar above the map must not go blank while the map is
+    redrawn: it shows the previous frame's readout until this frame's is ready, or the page jumps."""
+    at = _app(duration_min=9)  # a duration no other test uses
+    at.button(key="generate").click().run()
+    drawn = []
+    for method in ("html", "pydeck_chart"):
+        original = getattr(DeltaGenerator, method)
+
+        def spy(self, *args, _method=method, _original=original, **kwargs):
+            drawn.append("readout" if _method == "html" and "cs-readout" in str(args[:1]) else _method)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(DeltaGenerator, method, spy)
+    at.slider(key="t_min").set_value(2).run()
+    assert not at.exception
+    assert "readout" in drawn and drawn.index("readout") < drawn.index("pydeck_chart")
