@@ -11,7 +11,9 @@ from pydantic import Field
 from shapely.geometry import LineString, Polygon
 
 from csgen import geo
-from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
+from csgen.compose import (
+    EXTEND_NM, BlockOutput, Ctx, entered_airspace_time, left_airspace_time, register,
+)
 from csgen.config import (
     BlockBase, CasKt, Mach, Rate, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
@@ -283,7 +285,9 @@ def build_stream(cfg: StreamConfig, ctx: Ctx) -> BlockOutput:
     hotspot = Hotspot(
         id=f"{cfg.id}:density", block_id=cfg.id, drivers=["density"], polygon=polygon,
         fl_min=cfg.fl - 10, fl_max=cfg.fl + 10,
-        t_start=float(t_ref[0]), t_end=float(t_ref[-1]),
+        # while the stream's traffic is inside the airspace: first entry to last exit
+        t_start=max(0.0, min(entered_airspace_time(f, ctx.airspace, ctx.wind) for f in flights)),
+        t_end=min(ctx.duration_s, max(left_airspace_time(f, ctx.airspace, ctx.wind) for f in flights)),
         intensity=effective_intensity(ctx.cfg, cfg),
         params={"rate_per_h": len(flights) * 3600.0 / ctx.duration_s, "spacing": stream_spacing(cfg, ctx)[0],
                 "no_drift_check": True},

@@ -104,3 +104,23 @@ def test_flights_table_keeps_the_planned_and_the_flown_route(crossing_run):
     row = _flights_frame(dataclasses.replace(crossing_run, plan=plan)).iloc[0]
     assert json.loads(row.route)[0]["lat"] == pytest.approx(f.route[0].lat + 0.1)
     assert json.loads(row.planned_route)[0]["lat"] == pytest.approx(f.route[0].lat)
+
+
+def test_flights_table_routes_can_be_rebuilt():
+    """Every field of a route point is in the JSON, so a hold's fly-turn points and an event's commanded
+    descent survive the bundle."""
+    from csgen.bundle import _flights_frame
+    from csgen.compose import compose
+    from csgen.config import load_preset, with_overrides
+    from csgen.run import Run
+
+    for name in ("holding_stack", "non_nominal_event"):
+        cfg = with_overrides(load_preset(name), duration_min=40)
+        plan = compose(cfg)
+        frame = _flights_frame(Run(cfg, plan, "", None, None, None, []))
+        for f, text in zip(plan.flights, frame["route"]):
+            assert [RoutePoint(**point) for point in json.loads(text)] == f.route
+    hold = compose(with_overrides(load_preset("holding_stack"), duration_min=40))
+    event = compose(with_overrides(load_preset("non_nominal_event"), duration_min=40))
+    assert any(p.turn_radius_nm for f in hold.flights for p in f.route)
+    assert any(p.vs_fpm for f in event.flights for p in f.route)

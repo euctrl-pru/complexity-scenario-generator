@@ -8,12 +8,18 @@ from csgen.model import Hotspot, Plan
 
 
 def to_geojson(plan: Plan) -> dict:
+    """One GeoJSON Feature per hotspot. A hotspot's footprint is a single polygon (possibly with holes):
+    ValueError for anything else (a multi-part or empty geometry), which a block must not produce."""
     features = []
     for h in plan.hotspots:
+        if h.polygon.geom_type != "Polygon" or h.polygon.is_empty:
+            kind = "an empty geometry" if h.polygon.is_empty else f"a {h.polygon.geom_type}"
+            raise ValueError(f"hotspot {h.id}: its footprint is {kind}, not a single polygon")
+        rings = mapping(h.polygon)["coordinates"]
         features.append({
             "type": "Feature",
             "id": h.id,
-            "geometry": {"type": "Polygon", "coordinates": [[list(c) for c in ring] for ring in mapping(h.polygon)["coordinates"]]},
+            "geometry": {"type": "Polygon", "coordinates": [[list(c) for c in ring] for ring in rings]},
             "properties": {
                 "block_id": h.block_id, "drivers": list(h.drivers),
                 "fl_min": h.fl_min, "fl_max": h.fl_max, "t_start": h.t_start, "t_end": h.t_end,

@@ -84,7 +84,9 @@ def test_stream_emits_no_hotspot_by_default_and_density_label_on_request():
     nm2 = h.polygon.area * 60 * 60 * 0.6428
     assert nm2 == pytest.approx(2000, rel=0.1)
     assert 0 <= h.t_start < h.t_end <= plan.duration_s
-    assert (h.t_start, h.t_end) == (0.0, 6900.0)
+    # while its traffic is inside the airspace: from t = 0 (warm start) to the end of the run (the last
+    # aircraft passes the centre at 6900 s and leaves the airspace after the run ends)
+    assert (h.t_start, h.t_end) == (0.0, 7200.0)
 
 
 def test_zero_rate_gives_empty_plan():

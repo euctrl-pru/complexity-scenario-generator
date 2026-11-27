@@ -34,6 +34,7 @@ from csgen.config import (
     register_modifier,
 )
 from csgen.model import Flight, Hotspot, RoutePoint
+from csgen.reroute import MOVED_OUT
 from csgen.timing import groundspeed_kt, route_times, t_end
 
 TURN_RADIUS_NM = 10.0
@@ -202,17 +203,28 @@ def apply_modifiers(block_cfg: BlockBase, out: BlockOutput, ctx: Ctx) -> BlockOu
 
 
 def _drop_moved_callsigns(hotspots: list[Hotspot], before: dict[str, Flight], after: list[Flight]) -> None:
-    """Take flights whose levels changed out of the hotspots whose level band they no longer touch."""
+    """Keep the hotspots true to flights whose levels changed. When every flight of a hotspot moved by one
+    offset, what the hotspot labels still happens, at the new level: its band moves with them
+    (`params["band_moved_fl"]`). Otherwise the moved flights are taken out of the hotspots whose level band
+    they no longer touch."""
     moved = {f.callsign: f for f in after if before.get(f.callsign) is not None
              and _levels(before[f.callsign]) != _levels(f)}
     if not moved:
         return
     for h in hotspots:
+        offsets = {b - a for cs in h.callsigns if cs in moved
+                   for a, b in zip(_levels(before[cs]), _levels(moved[cs]))}
+        if h.callsigns and all(cs in moved for cs in h.callsigns) and len(offsets) == 1:
+            (offset,) = offsets
+            h.fl_min, h.fl_max = h.fl_min + offset, h.fl_max + offset
+            h.params["band_moved_fl"] = h.params.get("band_moved_fl", 0) + offset
+            continue
         out = [cs for cs in h.callsigns if cs in moved
                and not any(h.fl_min <= fl <= h.fl_max for fl in _levels(moved[cs]))]
         if out:
             h.callsigns = [cs for cs in h.callsigns if cs not in out]
             h.params["n_moved_out"] = h.params.get("n_moved_out", 0) + len(out)
+            h.params.setdefault(MOVED_OUT, []).extend(out)
 
 
 def _choose(n: int, share: float, ctx: Ctx) -> np.ndarray:

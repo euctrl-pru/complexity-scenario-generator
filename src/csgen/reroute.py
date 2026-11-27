@@ -679,6 +679,13 @@ def area_hotspot(area: BlockedArea, airspace: Airspace, settle_s: float, intensi
     )
 
 
+# Working keys in a hotspot's params while a plan is composed: the callsigns behind the counts
+# `n_rerouted_out` and `n_moved_out`, so that the counts can follow the flights the creation rule drops later
+# (see `compose.label_sanity`, which removes the keys).
+REROUTED_OUT = "_rerouted_out"
+MOVED_OUT = "_moved_out"
+
+
 def prune_hotspots(hotspots: list[Hotspot], flights: list[Flight], moved: set[str], wind: Wind | None,
                    warnings: list[str]) -> list[Hotspot]:
     """Take rerouted flights out of the hotspots their planned route no longer passes through (polygon, level
@@ -691,6 +698,7 @@ def prune_hotspots(hotspots: list[Hotspot], flights: list[Flight], moved: set[st
         if gone:
             h.callsigns = [cs for cs in h.callsigns if cs not in gone]
             h.params["n_rerouted_out"] = h.params.get("n_rerouted_out", 0) + len(gone)
+            h.params.setdefault(REROUTED_OUT, []).extend(gone)
             if not h.callsigns:
                 warnings.append(f"{h.id}: hotspot dropped: every flight in it was rerouted around a blocked area")
                 continue

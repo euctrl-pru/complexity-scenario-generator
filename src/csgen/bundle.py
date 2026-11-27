@@ -33,11 +33,18 @@ def resolved_config(run: Run | Pair) -> dict:
 
 
 def _route_json(route) -> str:
-    return json.dumps([{"lat": p.lat, "lon": p.lon, "fl": p.fl, "mach": p.mach, "cas_kt": p.cas_kt} for p in route])
+    """A route as a JSON list of points; every field of `model.RoutePoint`, so the route can be rebuilt
+    (`vs_fpm`: the commanded rate of the level change into the point; `turn_radius_nm`: a fly-turn point)."""
+    return json.dumps([
+        {"lat": p.lat, "lon": p.lon, "fl": p.fl, "mach": p.mach, "cas_kt": p.cas_kt, "vs_fpm": p.vs_fpm,
+         "turn_radius_nm": p.turn_radius_nm}
+        for p in route
+    ])
 
 
 def _flights_frame(run: Run) -> pd.DataFrame:
-    """One row per flight: `route` as flown, `planned_route` as meant (they differ under non-conformance)."""
+    """One row per flight: `route` is what the simulator is given; `planned_route` is the route before
+    non-conformance offsets or a reroute around a blocked area (equal to `route` otherwise)."""
     rows = [
         {
             "callsign": f.callsign, "typecode": f.typecode, "t_entry": f.t_entry, "block_id": f.block_id,

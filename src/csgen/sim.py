@@ -103,7 +103,8 @@ def run_scn(
         )
         # MVP resolution divides by a zero vertical solution time for some level pairs; the result is discarded
         # by minisky (a NaN that reaches a state still raises, see `_raise_on_nan`).
-        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"minisky\._internal\.conflict\.mvp")
+        warnings.filterwarnings("ignore", message="divide by zero", category=RuntimeWarning,
+                                module=r"minisky\._internal\.conflict\.mvp")
         sim, stack, traffic = rt.simulation, rt.commands, rt.traffic
 
         def on_echo(text: str) -> None:

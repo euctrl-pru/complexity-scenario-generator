@@ -17,7 +17,8 @@ from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, W
 from csgen.check import planned_conflicts
 from csgen.timing import leg_times, levels_at, positions_at, t_end
 from csgen.reroute import (
-    RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside, prune_hotspots, rejoin_time,
+    MOVED_OUT, REROUTED_OUT, RING_NM, apply_blocked_areas, area_hotspot, latlon_polygon, planned_inside,
+    prune_hotspots, rejoin_time,
 )
 
 EXTEND_NM = 20  # routes start and end this far outside the boundary
@@ -325,6 +326,84 @@ def _creation_loss_warnings(kept: list[Flight], dropped: list[Flight]) -> list[s
     ]
 
 
+def entered_airspace_time(flight: Flight, airspace: Airspace, wind: Wind | None) -> float:
+    """Planned time the flight first is inside the airspace: its creation when it is created inside (warm
+    start), its planned end when its route never enters."""
+    times = leg_times(flight, wind)
+    route, poly = flight.route, airspace.polygon
+    if poly.contains(Point(route[0].lon, route[0].lat)):
+        return times[0]
+    for i in range(1, len(route)):
+        a, b = route[i - 1], route[i]
+        leg = LineString([(a.lon, a.lat), (b.lon, b.lat)])
+        inside = leg.intersection(poly)
+        if inside.is_empty or leg.length == 0:
+            continue
+        coords = [c for g in getattr(inside, "geoms", [inside]) for c in g.coords]
+        frac = min(leg.project(Point(c), normalized=True) for c in coords)
+        return times[i - 1] + frac * (times[i] - times[i - 1])
+    return times[-1]
+
+
+def _clock(t_s: float) -> str:
+    minutes, seconds = divmod(int(round(t_s)), 60)
+    return f"T+{minutes:02d}:{seconds:02d}"
+
+
+def label_sanity(hotspots: list[Hotspot], flights: list[Flight], dropped: list[Flight], duration_s: float,
+                 warnings: list[str]) -> list[Hotspot]:
+    """The last pass over the labels, after the creation rule: every hotspot left claims traffic that is there.
+
+    - Parameters that count or list flights follow the flights not created: `n_moved_out`, `n_rerouted_out`,
+      `n_rerouted`, a modifier's `replaced`, `shifted`, `skipped_above_ceiling` and `achieved_share` (the share
+      of the block's remaining flights).
+    - Windows are clipped to the run, [0, duration].
+    - A hotspot with no flight left, with a window that is empty after clipping, or with an empty footprint
+      is dropped, with a warning that says which and why."""
+    gone = {f.callsign for f in dropped}
+    per_block: dict[str, int] = {}
+    for f in flights:
+        per_block[f.block_id] = per_block.get(f.block_id, 0) + 1
+
+    def refresh(params: dict, block_id: str) -> None:
+        for key in ("replaced", "skipped_above_ceiling"):
+            if key in params:
+                params[key] = {cs: v for cs, v in params[key].items() if cs not in gone}
+        if "shifted" in params:
+            params["shifted"] = [cs for cs in params["shifted"] if cs not in gone]
+        if "achieved_share" in params:
+            changed = params["replaced"] if "replaced" in params else params.get("shifted", [])
+            n = per_block.get(block_id, 0)
+            params["achieved_share"] = len(changed) / n if n else 0.0
+
+    kept = []
+    for h in hotspots:
+        for key, count in ((MOVED_OUT, "n_moved_out"), (REROUTED_OUT, "n_rerouted_out")):
+            names = h.params.pop(key, None)
+            if names is not None and gone:
+                h.params[count] = sum(cs not in gone for cs in names)
+        if gone:
+            if "n_rerouted" in h.params:
+                h.params["n_rerouted"] = len(h.callsigns)
+            refresh(h.params, h.block_id)
+            for m in h.params.get("modifiers", []):
+                refresh(m, h.block_id)
+        t0, t1 = h.t_start, h.t_end
+        h.t_start, h.t_end = max(0.0, t0), min(duration_s, t1)
+        if not h.callsigns:
+            n = h.params.get("n_dropped_at_creation", 0) + h.params.get("n_moved_out", 0)
+            why = f" ({n} moved to another level or not created)" if n else ""
+            warnings.append(f"{h.id}: hotspot dropped: no flight is left in it{why}")
+        elif not h.t_start < h.t_end:
+            warnings.append(f"{h.id}: hotspot dropped: its window ({_clock(t0)} to {_clock(t1)}) lies outside the "
+                            f"run (T+00:00 to {_clock(duration_s)})")
+        elif h.polygon.is_empty:
+            warnings.append(f"{h.id}: hotspot dropped: its footprint lies outside the airspace")
+        else:
+            kept.append(h)
+    return kept
+
+
 EARLY_CAP_MARGIN = 1.1  # see `compose`
 
 
@@ -394,6 +473,7 @@ def compose(cfg: ScenarioConfig, cap: Cap | None = None) -> Plan:
     flights, dropped = drop_creation_conflicts(flights, wind, airspace)
     notes = _drop_from_hotspots(dropped, hotspots)
     warnings += _creation_loss_warnings(flights, dropped)
+    hotspots = label_sanity(hotspots, flights, dropped, duration_s, warnings)
     plan = Plan(cfg.name, cfg.seed, airspace, duration_s, flights, hotspots, areas, options, warnings, notes)
     plan.warnings += planned_conflicts(plan)
     return plan
