@@ -13,6 +13,7 @@ from csgen.config import ConfigError
 class Cap:
     max_simultaneous: int = 250
     max_duration_h: float = 3
+    min_step_s: float = 5.0  # smallest sim_dt_s (so sample_s too): finer steps multiply rows and run time
 
     def max_flights(self, duration_h: float) -> int:
         """Ceiling on a plan's total number of flights, far above what a run under the cap holds (an aircraft

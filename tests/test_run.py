@@ -206,3 +206,17 @@ def test_empty_cap_environment_values_fall_back_to_the_defaults(monkeypatch):
     monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "")
     monkeypatch.setenv("CSGEN_MAX_DURATION_H", " ")
     assert hosted_cap() == Cap(250, 3)
+
+
+def test_a_cap_refuses_a_step_finer_than_its_minimum():
+    from csgen.config import ConfigError, load_preset
+
+    cfg = load_preset("crossing_flows")
+
+    def with_steps(sim_dt_s, sample_s):
+        return cfg.model_copy(update={"options": cfg.options.model_copy(update={"sim_dt_s": sim_dt_s, "sample_s": sample_s})})
+
+    with pytest.raises(ConfigError, match=r"options\.sim_dt_s: the hosted limit is 5 s or more, got 0\.5"):
+        compose(with_steps(0.5, 0.5), Cap())
+    compose(with_steps(0.5, 0.5))  # no cap, no limit
+    compose(with_steps(5.0, 10.0), Cap())

@@ -358,6 +358,8 @@ refuses every generation with an error box. When hosted:
   before simulating, with the `csgen generate` command that runs it locally with the same settings (where
   there is no cap). A plan far beyond the cap (more than 10% over it, or more than 250 × hours × 20
   flights) is refused while it is being composed, before the passes whose cost grows with its size;
+- a simulation step (`options.sim_dt_s`, and so `sample_s`) finer than 5 s is refused: a finer step
+  multiplies the rows and the run time of a cap-sized run;
 - one generation runs at a time across all sessions (others wait), composing included;
 - runs are kept in memory for 30 minutes, at most 2 runs (4 locally); a pair takes two. Before a new run
   is simulated the cache is emptied down to one run, so at most one finished run (about 130 MB at cap

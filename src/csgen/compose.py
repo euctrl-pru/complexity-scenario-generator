@@ -443,6 +443,11 @@ def compose(cfg: ScenarioConfig, cap: Cap | None = None) -> Plan:
     duration_s = cfg.duration_min * 60.0
     if cap is not None and duration_s / 3600.0 > cap.max_duration_h:
         raise CapExceeded(None, duration_s / 3600.0, cap)
+    if cap is not None and cfg.options.sim_dt_s < cap.min_step_s:  # sample_s is a multiple of sim_dt_s
+        raise ConfigError(
+            f"options.sim_dt_s: the hosted limit is {cap.min_step_s:g} s or more, got {cfg.options.sim_dt_s:g}. "
+            "Run `csgen generate` locally to remove the limit."
+        )
     areas = blocked_areas_of(cfg, airspace, duration_s)
 
     wind = wind_of(cfg)
