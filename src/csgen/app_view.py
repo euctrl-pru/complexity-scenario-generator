@@ -460,6 +460,12 @@ def block_rows(cfg: ScenarioConfig) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def next_frame(t_min: int, duration_min: int, step_min: int = 1) -> tuple[int, bool]:
+    """The time of the animation's next frame and whether it keeps playing: it stops at the end of the run."""
+    t = min(t_min + step_min, duration_min)
+    return t, t < duration_min
+
+
 def block_types(cfg: ScenarioConfig) -> tuple[list[str], list[str]]:
     """The block types and the modifier types a config uses (all variants of a pair), each once, in order."""
     blocks = cfg.blocks if cfg.variants is None else [b for v in cfg.variants.values() for b in v]

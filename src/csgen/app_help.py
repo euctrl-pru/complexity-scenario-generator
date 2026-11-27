@@ -118,6 +118,8 @@ CONTROLS: dict[str, str] = {
                 "labels (GeoJSON), the simulator scenario and the config that reproduces the run.",
     "time": "Move through the run. The map shows the traffic at this moment; the vertical line on the "
             "timeline is the same moment.",
+    "play": "Play the traffic as an animation: one minute of traffic per second, from the selected time to "
+            "the end of the run. Press again to pause.",
     "levels": "Show only aircraft, hotspots and closed areas between these flight levels.",
 }
 

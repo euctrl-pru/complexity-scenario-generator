@@ -433,3 +433,11 @@ def test_mode_text_and_local_command():
         "csgen generate x --seed 7 --intensity 0.8 --duration-min 60 --resolution"
     assert app_view.local_command("x", seed=0, intensity=1.0, duration_min=7.5, resolution=False) == \
         "csgen generate x --seed 0 --intensity 1 --duration-min 7.5 --no-resolution"
+
+
+def test_next_frame_advances_and_stops_at_the_end():
+    assert app_view.next_frame(0, 120) == (1, True)
+    assert app_view.next_frame(118, 120) == (119, True)
+    assert app_view.next_frame(119, 120) == (120, False)
+    assert app_view.next_frame(120, 120) == (120, False)
+    assert app_view.next_frame(118, 120, step_min=5) == (120, False)

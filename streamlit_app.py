@@ -12,6 +12,7 @@ import functools
 import math
 import os
 import threading
+import time
 from datetime import timedelta
 from html import escape
 
@@ -343,6 +344,7 @@ if clicked:
     else:
         st.session_state["shown"] = shown
         st.session_state["t_min"] = int(cfg.duration_min // 2)
+        st.session_state["playing"] = False
         st.session_state["fl_range"] = (cfg.airspace.fl_min, cfg.airspace.fl_max)
     finally:
         bar.empty()
@@ -366,9 +368,39 @@ def _scope(generated: app_view.Generated, t_min: int, fl_range, variant: str | N
     return in_view
 
 
+PLAY_INTERVAL_S = 1.0  # one frame per second, each one minute of traffic
+
+
+def _toggle_play(duration_min: int) -> None:
+    """Play or pause; playing from the end starts over. (A callback: it runs before the slider exists.)"""
+    playing = not st.session_state.get("playing", False)
+    st.session_state["playing"] = playing
+    if playing and int(st.session_state.get("t_min", 0)) >= duration_min:
+        st.session_state["t_min"] = 0
+    st.session_state["played_at"] = time.monotonic()
+
+
+@st.fragment(run_every=PLAY_INTERVAL_S)
+def _ticker() -> None:
+    """While playing: ask for the next frame once per interval. Draws nothing. The time itself is advanced
+    at the top of the next run (`_advance`), before the slider that owns it is created."""
+    if time.monotonic() - st.session_state.get("played_at", 0.0) >= 0.8 * PLAY_INTERVAL_S:
+        st.session_state["played_at"] = time.monotonic()
+        st.session_state["advance"] = True
+        st.rerun(scope="app")
+
+
+def _advance(duration_min: int) -> None:
+    """Move the time one frame on when the ticker asked for it; pause at the end of the run."""
+    if st.session_state.pop("advance", False) and st.session_state.get("playing"):
+        t, playing = app_view.next_frame(int(st.session_state.get("t_min", 0)), duration_min)
+        st.session_state["t_min"], st.session_state["playing"] = t, playing
+
+
 def _timeline_and_sliders(frame: pd.DataFrame, plan, t_min: int) -> None:
-    """The hotspot timeline, the time slider aligned under it, the level slider beside them."""
+    """The hotspot timeline, the time slider aligned under it; the play button and level slider beside them."""
     duration_min = int(plan.duration_s // 60)
+    playing = bool(st.session_state.get("playing", False))
     timeline_col, levels_col = st.columns([5, 1], gap="medium", vertical_alignment="bottom")
     with timeline_col:
         with st.container(key="timeline"):
@@ -379,6 +411,10 @@ def _timeline_and_sliders(frame: pd.DataFrame, plan, t_min: int) -> None:
                 st.altair_chart(sty.timeline_chart(frame, t_min, duration_min), theme=None, width="stretch")
         st.slider("Time (minutes from start)", 0, duration_min, key="t_min", format="T+%d",
                   label_visibility="collapsed", help=hlp.CONTROLS["time"])
+    levels_col.button("❚❚  Pause" if playing else "▶  Play", key="play", width="stretch",
+                      on_click=_toggle_play, args=(duration_min,), help=hlp.CONTROLS["play"])
+    if playing:
+        _ticker()
     levels_col.slider("Levels (FL)", plan.airspace.fl_min, plan.airspace.fl_max, step=5, key="fl_range",
                       help=hlp.CONTROLS["levels"])
 
@@ -493,6 +529,7 @@ if any(v is None for v in views.values()):  # evicted from the run cache, or exp
                 'it.</div>')
     st.stop()
 
+_advance(int(next(iter(views.values())).run.plan.duration_s // 60))
 t_min = int(st.session_state.get("t_min", 0))
 
 # ---------------------------------------------------------------- results: a matched pair

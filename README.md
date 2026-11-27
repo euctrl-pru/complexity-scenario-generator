@@ -40,7 +40,8 @@ hotspot timeline above a time slider, a level filter, the hotspot table, counts 
 distinct pairs that interacted, were in predicted conflict or lost separation) and the post-run warnings,
 and the sidebar offers the bundle as a zip download. A matched pair is shown as
 two maps side by side under one time slider. The bar above the map says how the app runs: `LOCAL · no cap`
-or `HOSTED · cap 250 / 3 h`. Every control, figure, table column and legend entry
+or `HOSTED · cap 250 / 3 h`. The **Play** button beside the timeline animates the traffic, one minute per second.
+Every control, figure, table column and legend entry
 explains itself on hover (the `?` and `ⓘ` marks), and the **Guide** button at the top of the rail describes
 the map, every preset, block and driver. `?autorun=1` generates once on a session's first load and
 `&preset=<name>` picks the preset it starts from (for demo links).
