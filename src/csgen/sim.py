@@ -36,13 +36,26 @@ _ERROR_PREFIXES = ("error:", "Error calling function implementation", "Skipping 
 
 
 class SimError(RuntimeError):
-    """minisky rejected a command. `.command` is the command line, `.message` minisky's diagnostic."""
+    """minisky rejected a command, or failed while simulating. `.command` is the rejected command line ('' for
+    a failure), `.message` minisky's diagnostic, `.simt` the simulation time of a failure (s)."""
 
-    def __init__(self, command: str, message: str) -> None:
+    def __init__(self, command: str, message: str, simt: float | None = None) -> None:
         self.command = command
         self.message = message
+        self.simt = simt
         first = message.splitlines()[0] if message else ""
-        super().__init__(f"minisky rejected {command!r}: {first}")
+        super().__init__(f"minisky rejected {command!r}: {first}" if command else f"minisky failed: {first}")
+
+
+def _guarded(what: str, simt: float, call: Callable[[], object]) -> object:
+    """`call()`, with any exception from inside minisky raised as a SimError."""
+    try:
+        return call()
+    except SimError:
+        raise
+    except Exception as exc:
+        text = f"{type(exc).__name__}: {exc}".splitlines()[0]
+        raise SimError("", f"{text} (while {what} at T+{simt:g} s)", simt=simt) from exc
 
 
 @dataclass
@@ -88,6 +101,9 @@ def run_scn(
         warnings.filterwarnings(
             "ignore", message="invalid value encountered in arccos", category=RuntimeWarning, module="minisky.geo"
         )
+        # MVP resolution divides by a zero vertical solution time for some level pairs; the result is discarded
+        # by minisky (a NaN that reaches a state still raises, see `_raise_on_nan`).
+        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"minisky\._internal\.conflict\.mvp")
         sim, stack, traffic = rt.simulation, rt.commands, rt.traffic
 
         def on_echo(text: str) -> None:
@@ -95,13 +111,13 @@ def run_scn(
                 errors.append((stack.current, text))
 
         with rt.console.subscribe(on_echo):
-            stack.load_scenario_text(scn, name="csgen")
+            _guarded("loading the scenario", 0.0, lambda: stack.load_scenario_text(scn, name="csgen"))
             _raise_first(errors)
             sim.setseed(seed)
             sim.op()
             sim.simdt = sim_dt_s
             for i in range(n_steps + 1):
-                stack.process()  # commands due at the current simt
+                _guarded("processing commands", sim.simt, stack.process)  # commands due at the current simt
                 _raise_first(errors)
                 if i % every == 0:
                     _sample(sim.simt, traffic, traj, conflicts)
@@ -110,7 +126,7 @@ def run_scn(
                         progress(min(sim.simt / duration_s, 1.0) if duration_s else 1.0)
                 if i == n_steps:
                     break
-                sim.step()
+                _guarded("stepping", sim.simt, sim.step)
                 _raise_first(errors)
     if progress is not None:
         progress(1.0)

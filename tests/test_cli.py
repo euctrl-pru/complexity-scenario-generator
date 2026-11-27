@@ -14,6 +14,7 @@ def test_generate_writes_bundle(tmp_path, capsys):
     assert (out / "scenario.scn").exists()
     text = capsys.readouterr().out
     assert str(out) in text and "aircraft" in text and "interactions" in text
+    assert "note: 1 flight(s) not created" in text
 
 
 def test_overrides_reach_config(tmp_path):
@@ -36,3 +37,16 @@ def test_invalid_intensity_and_duration_exit_code_2(capsys):
     assert "intensity" in capsys.readouterr().err
     assert main(["generate", "crossing_flows", "--duration-min", "0"]) == 2
     assert "duration" in capsys.readouterr().err
+
+
+def test_simulator_failure_exit_code_2_with_one_line(monkeypatch, tmp_path, capsys):
+    from csgen import cli
+    from csgen.sim import SimError
+
+    def failing(cfg, **kwargs):
+        raise SimError("", "ValueError: data must be finite (while stepping at T+5 s)", simt=5.0)
+
+    monkeypatch.setattr(cli, "generate", failing)
+    assert main(["generate", "crossing_flows", "--out", str(tmp_path / "r")]) == 2
+    err = capsys.readouterr().err
+    assert err == "error: minisky failed: ValueError: data must be finite (while stepping at T+5 s)\n"

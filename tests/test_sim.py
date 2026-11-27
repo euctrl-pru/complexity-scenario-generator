@@ -225,3 +225,36 @@ def test_conflict_pairs_recorded_in_sorted_order():
     sim._sample(0.0, traffic, traj, conflicts)
     assert conflicts == [(0.0, "A", "B", "conflict"), (0.0, "A", "C", "conflict"), (0.0, "C", "D", "conflict"),
                          (0.0, "A", "B", "los"), (0.0, "B", "D", "los")]
+
+
+def test_exception_inside_minisky_is_a_simerror(monkeypatch):
+    """A failure inside minisky (here a step raising, as its conflict detection does on NaN positions) is
+    reported as a SimError naming the simulation time and the original exception."""
+    from csgen import sim
+
+    real = sim.MiniSky
+
+    class Faulty:
+        def __enter__(self):
+            self.cm = real()
+            rt = self.cm.__enter__()
+            step = rt.simulation.step
+
+            def failing_step():
+                if rt.simulation.simt >= 60:
+                    raise ValueError("data must be finite, check for nan or inf values")
+                return step()
+
+            rt.simulation.step = failing_step
+            return rt
+
+        def __exit__(self, *exc):
+            return self.cm.__exit__(*exc)
+
+    monkeypatch.setattr(sim, "MiniSky", Faulty)
+    with pytest.raises(SimError) as e:
+        simulate(make_plan([eastbound()], duration_s=120))
+    assert e.value.simt == 60
+    assert "ValueError: data must be finite" in str(e.value)
+    assert "T+60" in str(e.value)
+    assert str(e.value).count("\n") == 0
