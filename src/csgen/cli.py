@@ -8,6 +8,7 @@ from pathlib import Path
 
 from csgen.bundle import write_bundle
 from csgen.config import ConfigError, list_presets, load_config, load_preset, with_overrides
+from csgen.metrics import interaction_pairs
 from csgen.run import generate, generate_pair, match_report
 from csgen.sim import SimError
 
@@ -71,7 +72,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 def _print_run(run, prefix: str = "") -> None:
     print(f"{prefix}aircraft: {len(run.plan.flights)}")
-    print(f"{prefix}interactions: {len(run.interactions)}")
+    print(f"{prefix}interacting pairs: {interaction_pairs(run.interactions)}")
     for w in run.warnings:
         print(f"{prefix}warning: {w}")
     for n in run.plan.notes:

@@ -1,3 +1,4 @@
+import pandas as pd
 import yaml
 
 from csgen.cli import main
@@ -13,7 +14,10 @@ def test_generate_writes_bundle(tmp_path, capsys):
     assert main(["generate", "crossing_flows", "--duration-min", "15", "--out", str(out)]) == 0
     assert (out / "scenario.scn").exists()
     text = capsys.readouterr().out
-    assert str(out) in text and "aircraft" in text and "interactions" in text
+    assert str(out) in text and "aircraft: 8\n" in text
+    pairs = int(text.split("interacting pairs: ")[1].split()[0])  # distinct pairs, not pair-samples
+    inter = pd.read_parquet(out / "interactions.parquet")
+    assert pairs == len(inter[["callsign_a", "callsign_b"]].drop_duplicates()) < len(inter)
     assert "note:" not in text and "warning:" not in text
 
 

@@ -152,3 +152,8 @@ def horizontal_pairs(inter: pd.DataFrame) -> int:
     """Number of distinct aircraft pairs with at least one horizontal interaction."""
     sel = inter[inter["horizontal"]]
     return len(sel[["callsign_a", "callsign_b"]].drop_duplicates())
+
+
+def interaction_pairs(inter: pd.DataFrame) -> int:
+    """Number of distinct aircraft pairs with at least one interaction (of any class or none)."""
+    return len(inter[["callsign_a", "callsign_b"]].drop_duplicates())

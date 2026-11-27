@@ -109,7 +109,10 @@ def test_summary_counts_match_frames(crossing_run):
     # peak inside the airspace: the run-in and run-out beyond the boundary do not count
     assert 0 < s["peak_in_airspace"] <= traj.groupby("timestamp")["callsign"].nunique().max()
     assert s["peak_in_airspace"] == peak_in_airspace(traj, crossing_run.plan.airspace.polygon)
-    assert s["interactions"] == len(crossing_run.interactions) > 0
+    # distinct pairs, like the conflict and LoS tiles (not one per 30 s sample)
+    inter = crossing_run.interactions
+    assert s["interactions"] == len(inter[["callsign_a", "callsign_b"]].drop_duplicates()) > 0
+    assert s["interactions"] < len(inter)
     c = crossing_run.conflicts
     assert s["conflicts"] == len(c[c["kind"] == "conflict"][["callsign_a", "callsign_b"]].drop_duplicates())
     assert s["los"] == len(c[c["kind"] == "los"][["callsign_a", "callsign_b"]].drop_duplicates())
@@ -402,3 +405,31 @@ def test_run_cache_is_one_per_process_and_takes_new_limits():
         assert (cache.max_entries, cache.ttl_s) == (3, 60)
     finally:
         app_view.run_cache(*before)
+
+
+def test_run_cache_makes_room_before_a_new_value_is_generated():
+    cache = app_view.RunCache(max_entries=2, ttl_s=100)
+    cache.make_room()  # nothing to evict
+    cache.put("a", 1)
+    cache.make_room()
+    assert len(cache) == 1  # one entry still fits next to a
+    cache.put("b", 2)
+    assert cache.get("a") == 1  # a is now the most recently used
+    cache.make_room()  # ... so b goes: one finished value stays while the next is generated
+    assert len(cache) == 1 and cache.get("a") == 1 and cache.get("b") is None
+    single = app_view.RunCache(max_entries=1, ttl_s=100)
+    single.put("a", 1)
+    single.make_room()
+    assert len(single) == 0
+
+
+def test_mode_text_and_local_command():
+    from csgen.cap import Cap
+
+    assert app_view.mode_text(None) == "LOCAL · no cap"
+    assert app_view.mode_text(Cap()) == "HOSTED · cap 250 / 3 h"
+    assert app_view.mode_text(Cap(10, 1.5)) == "HOSTED · cap 10 / 1.5 h"
+    assert app_view.local_command("x", seed=7, intensity=0.8, duration_min=60.0, resolution=True) == \
+        "csgen generate x --seed 7 --intensity 0.8 --duration-min 60 --resolution"
+    assert app_view.local_command("x", seed=0, intensity=1.0, duration_min=7.5, resolution=False) == \
+        "csgen generate x --seed 0 --intensity 1 --duration-min 7.5 --no-resolution"

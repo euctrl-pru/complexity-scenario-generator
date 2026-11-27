@@ -2,39 +2,19 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Callable
 
 import pandas as pd
 
 from csgen import sim
+from csgen.cap import Cap, CapExceeded, hosted_cap  # noqa: F401  (re-exported: the cap belongs to a run)
 from csgen.check import check_run
-from csgen.compose import compose, t_delete
+from csgen.compose import compose, peak_simultaneous
 from csgen.config import ConfigError, ScenarioConfig, variant_config
 from csgen.metrics import horizontal_pairs, interactions, peak_in_airspace
 from csgen.model import Plan
 from csgen.scenario import to_scn
-
-
-@dataclass(frozen=True)
-class Cap:
-    max_simultaneous: int = 250
-    max_duration_h: float = 3
-
-
-class CapExceeded(RuntimeError):
-    def __init__(self, peak: int, duration_h: float, cap: Cap, variant: str | None = None) -> None:
-        self.peak = peak
-        self.duration_h = duration_h
-        self.cap = cap
-        self.variant = variant
-        subject = "This scenario" if variant is None else f"Variant {variant} of this pair"
-        super().__init__(
-            f"{subject} plans {peak} simultaneous aircraft over {duration_h:g} h; the hosted limit is "
-            f"{cap.max_simultaneous} aircraft and {cap.max_duration_h:g} h. "
-            "Run `csgen generate` locally to remove the limit."
-        )
 
 
 @dataclass
@@ -50,28 +30,7 @@ class Run:
 
 def planned_peak(plan: Plan) -> int:
     """Max simultaneous aircraft, each counted from t_entry to its deletion (`t_delete`, half-open)."""
-    events: list[tuple[float, int]] = []
-    for f in plan.flights:
-        if f.t_entry >= plan.duration_s:
-            continue  # never created
-        events.append((f.t_entry, 1))
-        events.append((t_delete(f, plan.airspace, plan.options.wind), -1))
-    events.sort()  # at equal times the departure (-1) sorts before the arrival (+1)
-    peak = cur = 0
-    for _, d in events:
-        cur += d
-        peak = max(peak, cur)
-    return peak
-
-
-def hosted_cap() -> Cap | None:
-    if os.environ.get("CSGEN_HOSTED") != "1":
-        return None
-    default = Cap()
-    return Cap(
-        int(os.environ.get("CSGEN_MAX_SIMULTANEOUS", default.max_simultaneous)),
-        float(os.environ.get("CSGEN_MAX_DURATION_H", default.max_duration_h)),
-    )
+    return peak_simultaneous(plan.flights, plan.airspace, plan.options.wind, plan.duration_s)
 
 
 def check_cap(plan: Plan, cap: Cap | None, variant: str | None = None) -> None:
@@ -98,7 +57,7 @@ def simulate_plan(cfg: ScenarioConfig, plan: Plan, progress: Callable[[float], N
 def generate(cfg: ScenarioConfig, *, cap: Cap | None = None, progress: Callable[[float], None] | None = None) -> Run:
     if cfg.variants is not None:
         raise ConfigError("variants: this config is a matched pair; generate it with generate_pair")
-    plan = compose(cfg)
+    plan = compose(cfg, cap)  # refuses a plan far over the cap before its costly passes
     check_cap(plan, cap)
     return simulate_plan(cfg, plan, progress)
 
@@ -108,7 +67,12 @@ def pair_plans(cfg: ScenarioConfig, cap: Cap | None = None) -> tuple[dict[str, S
     if cfg.variants is None:
         raise ConfigError("variants: this config is not a matched pair; generate it with generate")
     configs = {key: variant_config(cfg, key) for key in cfg.variants}
-    plans = {key: compose(c) for key, c in configs.items()}
+    plans = {}
+    for key, c in configs.items():
+        try:
+            plans[key] = compose(c, cap)
+        except CapExceeded as exc:
+            raise exc.for_variant(key) from None
     for key, plan in plans.items():
         check_cap(plan, cap, key)
     return configs, plans

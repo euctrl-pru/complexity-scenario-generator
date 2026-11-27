@@ -11,7 +11,7 @@ import pandas as pd
 import yaml
 
 from csgen import geo
-from csgen.metrics import peak_in_airspace
+from csgen.metrics import interaction_pairs, peak_in_airspace
 
 if TYPE_CHECKING:  # csgen.run imports the minisky adapter; keep this module free of it
     from csgen.config import ScenarioConfig
@@ -55,6 +55,14 @@ class RunCache:
             self._items[key] = (self._clock(), value)
             self._expire()
             while len(self._items) > self.max_entries:
+                self._items.pop(next(iter(self._items)))
+
+    def make_room(self) -> None:
+        """Evict least recently used values until one more fits: call before generating a new value, so the
+        cache never holds `max_entries` values while another is being made."""
+        with self._lock:
+            self._expire()
+            while self._items and len(self._items) > self.max_entries - 1:
                 self._items.pop(next(iter(self._items)))
 
     def evict(self, key) -> None:
@@ -410,13 +418,13 @@ def _pairs(conflicts: pd.DataFrame, kind: str) -> int:
 
 
 def summary(run: Run) -> dict:
-    """Aircraft flown, peak simultaneous inside the airspace (a pair's `peak_count`), interaction samples,
-    conflict and LoS pairs, warnings."""
+    """Aircraft flown, peak simultaneous inside the airspace (a pair's `peak_count`), and distinct aircraft
+    pairs that interacted, were in predicted conflict and lost separation; warnings."""
     traj = run.trajectories
     return {
         "aircraft": int(traj["callsign"].nunique()),
         "peak_in_airspace": peak_in_airspace(traj, run.plan.airspace.polygon),
-        "interactions": len(run.interactions),
+        "interactions": interaction_pairs(run.interactions),
         "conflicts": _pairs(run.conflicts, "conflict"),
         "los": _pairs(run.conflicts, "los"),
         "warnings": len(run.warnings),
@@ -485,6 +493,20 @@ def match_tiles(report: dict) -> list[tuple[str, str]]:
     """Stat tiles for a match report: the value per variant, then the relative difference."""
     items = [(f"{key.upper()}", str(v)) for key, v in report["values"].items()]
     return items + [("Rel. diff", f"{report['relative_difference']:.1%}")]
+
+
+def local_command(name: str, *, seed: int, intensity: float, duration_min: float, resolution: bool) -> str:
+    """The `csgen generate` command that runs what the controls are set to, for the cap message."""
+    return (f"csgen generate {name} --seed {seed} --intensity {intensity:g} --duration-min {duration_min:g} "
+            f"{'--resolution' if resolution else '--no-resolution'}")
+
+
+def mode_text(cap) -> str:
+    """How the app runs, for its readout: 'HOSTED · cap 250 / 3 h' with a size cap (`csgen.cap.Cap`),
+    'LOCAL · no cap' without one."""
+    if cap is None:
+        return "LOCAL · no cap"
+    return f"HOSTED · cap {cap.max_simultaneous} / {cap.max_duration_h:g} h"
 
 
 def config_yaml(cfg: ScenarioConfig) -> str:

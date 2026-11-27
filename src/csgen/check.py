@@ -158,20 +158,25 @@ PLANNED_SEP_FL = 10  # 1000 ft
 def planned_conflicts(plan: Plan) -> list[str]:
     """Pairs the planning estimate puts closer than 5 NM and 1000 ft at a point inside the airspace but inside
     no hotspot (polygon, level band and window), sampled every 30 s: one warning per pair of blocks. The
-    airspace-wide wind hotspot does not count as labelling an encounter."""
+    airspace-wide wind hotspot does not count as labelling an encounter.
+
+    A guard, not a guarantee: an encounter shorter than the 30 s between samples can be missed. Memory is
+    bounded by the planned positions (one row per flight and sample) and the distinct pairs found: each
+    sample instant is searched and reduced on its own."""
     lat0, lon0 = plan.airspace.center
     kx = NM_PER_DEG_LAT * math.cos(math.radians(lat0))
+    wind = plan.options.wind
     grid = np.arange(0.0, plan.duration_s + 1e-9, PLANNED_SAMPLE_S)
     t_all, x_all, y_all, fl_all, idx_all = [], [], [], [], []
     for i, f in enumerate(plan.flights):
-        ts = grid[(grid >= f.t_entry) & (grid <= t_end(f, plan.options.wind))]
+        ts = grid[(grid >= f.t_entry) & (grid <= t_end(f, wind))]
         if not len(ts):
             continue
-        lat, lon = positions_at(f, ts, plan.options.wind)
+        lat, lon = positions_at(f, ts, wind)
         t_all.append(ts)
         x_all.append((lon - lon0) * kx)
         y_all.append((lat - lat0) * NM_PER_DEG_LAT)
-        fl_all.append(levels_at(f, ts, plan.options.wind))
+        fl_all.append(levels_at(f, ts, wind))
         idx_all.append(np.full(len(ts), i))
     if not t_all:
         return []
@@ -179,41 +184,57 @@ def planned_conflicts(plan: Plan) -> list[str]:
     order = np.argsort(t, kind="stable")
     t, x, y, fl, idx = t[order], x[order], y[order], fl[order], idx[order]
     bounds = np.flatnonzero(np.diff(t)) + 1
-    hits = []  # (t, a, b, x, y, fl) of the pairs too close
+    labels = [h for h in plan.hotspots if h.drivers != ["wind"]]  # wind is labelled everywhere: it does not
+    # account for any particular encounter
+    blocks = sorted({f.block_id for f in plan.flights})
+    block_of = np.array([blocks.index(f.block_id) for f in plan.flights])
+    callsigns = np.array([f.callsign for f in plan.flights])
+    n = len(plan.flights)
+    first: dict[tuple[int, int], tuple] = {}  # block pair -> (t, callsign a, callsign b, x, y, fl) of its first hit
+    pairs_of: dict[tuple[int, int], list[np.ndarray]] = {}  # block pair -> ids of the flight pairs found
     for lo, hi in zip(np.r_[0, bounds], np.r_[bounds, len(t)]):
         if hi - lo < 2:
             continue
-        pairs = cKDTree(np.column_stack([x[lo:hi], y[lo:hi]])).query_pairs(PLANNED_SEP_NM, output_type="ndarray")
-        if not len(pairs):
+        found = cKDTree(np.column_stack([x[lo:hi], y[lo:hi]])).query_pairs(PLANNED_SEP_NM, output_type="ndarray")
+        if not len(found):
             continue
-        a, b = pairs[:, 0] + lo, pairs[:, 1] + lo
+        a, b = found[:, 0] + lo, found[:, 1] + lo
         close = np.abs(fl[a] - fl[b]) < PLANNED_SEP_FL
-        hits += [(t[i], idx[i], idx[j], (x[i] + x[j]) / 2, (y[i] + y[j]) / 2, (fl[i] + fl[j]) / 2)
-                 for i, j in zip(a[close], b[close])]
-    if not hits:
-        return []
-    ht, ha, hb, hx, hy, hfl = (np.array(v) for v in zip(*hits))
-    lon, lat = lon0 + hx / kx, lat0 + hy / NM_PER_DEG_LAT
-    keep = shapely.contains_xy(plan.airspace.polygon, lon, lat)
-    for h in plan.hotspots:
-        if h.drivers == ["wind"]:
-            continue  # wind is labelled everywhere: it does not account for any particular encounter
-        sel = keep & (ht >= h.t_start) & (ht <= h.t_end) & (hfl >= h.fl_min) & (hfl <= h.fl_max)
-        if sel.any():
-            keep[sel] &= ~shapely.contains_xy(h.polygon, lon[sel], lat[sel])
-    found: dict[tuple[str, str], list] = {}
-    for k in np.flatnonzero(keep):
-        fa, fb = plan.flights[ha[k]], plan.flights[hb[k]]
-        if (fa.block_id, fa.callsign) > (fb.block_id, fb.callsign):
-            fa, fb = fb, fa
-        found.setdefault((fa.block_id, fb.block_id), []).append((ht[k], fa.callsign, fb.callsign, hx[k], hy[k], hfl[k]))
+        a, b = a[close], b[close]
+        if not len(a):
+            continue
+        hx, hy, hfl = (x[a] + x[b]) / 2, (y[a] + y[b]) / 2, (fl[a] + fl[b]) / 2
+        lon, lat = lon0 + hx / kx, lat0 + hy / NM_PER_DEG_LAT
+        keep = shapely.contains_xy(plan.airspace.polygon, lon, lat)
+        for h in labels:
+            if not h.t_start <= t[lo] <= h.t_end:
+                continue
+            sel = keep & (hfl >= h.fl_min) & (hfl <= h.fl_max)
+            if sel.any():
+                keep[sel] &= ~shapely.contains_xy(h.polygon, lon[sel], lat[sel])
+        if not keep.any():
+            continue
+        ia, ib, hx, hy, hfl = idx[a[keep]], idx[b[keep]], hx[keep], hy[keep], hfl[keep]
+        # each pair ordered by (block, callsign), as it is named in the warning
+        swap = (block_of[ia] > block_of[ib]) | ((block_of[ia] == block_of[ib]) & (callsigns[ia] > callsigns[ib]))
+        ia, ib = np.where(swap, ib, ia), np.where(swap, ia, ib)
+        key = block_of[ia] * len(blocks) + block_of[ib]
+        for k in np.unique(key):
+            sel = np.flatnonzero(key == k)
+            bp = (int(k) // len(blocks), int(k) % len(blocks))
+            pairs_of.setdefault(bp, []).append(ia[sel].astype(np.int64) * n + ib[sel])
+            if bp not in first:
+                j = min(sel, key=lambda r: (callsigns[ia[r]], callsigns[ib[r]]))
+                first[bp] = (t[lo], hx[j], hy[j], hfl[j])
+            if len(pairs_of[bp]) > 64:  # keep the list short: merge what was found so far
+                pairs_of[bp] = [np.unique(np.concatenate(pairs_of[bp]))]
     warnings = []
-    for (ba, bb), rows in sorted(found.items()):
-        rows.sort()
-        t0, _, _, x0, y0, fl0 = rows[0]
-        n = len({(r[1], r[2]) for r in rows})
+    for bp in sorted(first):
+        t0, x0, y0, fl0 = first[bp]
+        n_pairs = len(np.unique(np.concatenate(pairs_of[bp])))
         minutes, seconds = divmod(int(round(t0)), 60)
-        warnings.append(f"planned loss of separation outside any hotspot: {n} pairs between blocks {ba} and {bb}, "
+        warnings.append(f"planned loss of separation outside any hotspot: {n_pairs} pairs between blocks "
+                        f"{blocks[bp[0]]} and {blocks[bp[1]]}, "
                         f"first at T+{minutes:02d}:{seconds:02d} near local ({round(x0) + 0:d}, {round(y0) + 0:d}) NM, "
                         f"FL{int(round(fl0)):03d}")
     return warnings

@@ -11,7 +11,7 @@ from shapely.geometry import LineString, Polygon, box
 
 from csgen import geo
 from csgen.blocks.common import HOTSPOT_FL_MARGIN
-from csgen.blocks.stream import along, flights_on_route, local_route
+from csgen.blocks.stream import along, check_count, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
     BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, effective_intensity, lerp, register_block,
@@ -94,6 +94,7 @@ def build_disorder(cfg: DisorderConfig, ctx: Ctx) -> BlockOutput:
     rate = cfg.per_h
     if rate is None:
         rate = lerp(cfg.per_h_min, cfg.per_h_max, effective_intensity(ctx.cfg, cfg))
+    check_count(rate * ctx.duration_s / 3600.0, f"{cfg.id}.per_h", f"{rate:g}/h over {ctx.duration_s / 3600.0:g} h")
     n = int(round(rate * ctx.duration_s / 3600.0))
     local_region = region(cfg, ctx)
     minx, miny, maxx, maxy = local_region.bounds

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import threading
 from datetime import timedelta
 
@@ -48,8 +49,20 @@ def _generation_lock() -> threading.Lock:
 # 30 minutes after it was stored. The cached unit is one run, so a pair takes two entries. Sessions keep only
 # the cache keys of what they show (see `_shown`), never the runs: once an entry is evicted nothing holds its
 # run, and a session showing it gets the "no longer in memory" state.
-CACHE_MAX_ENTRIES = 2 if csrun.hosted_cap() else 4
+# Before a new run is simulated the cache is emptied down to one entry less (`RunCache.make_room`): hosted, at
+# most one finished run is resident while another is generated.
+HOSTED = os.environ.get("CSGEN_HOSTED") == "1"
+CACHE_MAX_ENTRIES = 2 if HOSTED else 4
 CACHE_TTL_S = 30 * 60
+
+
+def _mode() -> str:
+    """'HOSTED · cap 250 / 3 h' or 'LOCAL · no cap', for the readout: the cap is off without CSGEN_HOSTED=1,
+    and that must show."""
+    try:
+        return app_view.mode_text(csrun.hosted_cap())
+    except ConfigError:
+        return "HOSTED · cap misconfigured"
 
 
 def _cache() -> app_view.RunCache:
@@ -60,27 +73,36 @@ def _cap_key(cap: csrun.Cap | None) -> tuple[int, float] | None:
     return (cap.max_simultaneous, cap.max_duration_h) if cap else None
 
 
-def _generate(cfg, cap: csrun.Cap | None, plan=None, progress=None, on_wait=None) -> tuple[tuple, app_view.Generated]:
-    """(cache key, cached run) of the resolved config and cap, generated on a miss from `plan` (composed and
-    checked against the cap here when not given). Generation happens under the process-wide lock: one at a
-    time bounds peak memory, and minisky's process-wide stdout/stderr redirect cannot interleave between
-    sessions. Only a successful generation is stored."""
-    key = (app_view.config_yaml(cfg), _cap_key(cap))
+def _key(cfg, cap: csrun.Cap | None) -> tuple:
+    return (app_view.config_yaml(cfg), _cap_key(cap))
+
+
+def _simulate(key: tuple, cfg, plan, progress) -> app_view.Generated:
+    """Simulate a composed plan into the run cache (call under the generation lock). Room is made first, so
+    the run being generated is never resident next to a full cache. Only a successful generation is stored."""
+    _cache().make_room()
+    run = csrun.simulate_plan(cfg, plan, progress)
+    generated = app_view.Generated(run, app_view.track_points(run.trajectories), app_view.summary(run))
+    _cache().put(key, generated)
+    return generated
+
+
+def _generate(cfg, cap: csrun.Cap | None, progress=None, on_wait=None) -> tuple[tuple, app_view.Generated]:
+    """(cache key, cached run) of the resolved config and cap, generated on a miss. Composing, the cap check
+    and the simulation all happen under the process-wide lock: one at a time bounds peak memory (compose's
+    too), and minisky's process-wide stdout/stderr redirect cannot interleave between sessions."""
+    key = _key(cfg, cap)
     found = _cache().get(key)
     if found is not None:
         return key, found
-    if plan is None:  # the cap is checked before waiting for the lock or simulating
-        plan = compose(cfg)
-        csrun.check_cap(plan, cap)
 
     def fill() -> app_view.Generated:
         again = _cache().get(key)  # another session may have generated it while this one waited
         if again is not None:
             return again
-        run = csrun.simulate_plan(cfg, plan, progress)
-        generated = app_view.Generated(run, app_view.track_points(run.trajectories), app_view.summary(run))
-        _cache().put(key, generated)
-        return generated
+        plan = compose(cfg, cap)
+        csrun.check_cap(plan, cap)  # before simulating
+        return _simulate(key, cfg, plan, progress)
 
     return key, app_view.exclusive(_generation_lock(), fill, on_wait=on_wait)
 
@@ -241,19 +263,26 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- generate
 def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
-    """Each variant through the run cache, one after another; every variant is composed and checked against the
-    cap before either is simulated (CapExceeded names the variant). Returns what the session shows."""
-    configs, plans = csrun.pair_plans(cfg, cap)
-    keys, runs = {}, {}
-    for i, key in enumerate(configs):
-        n = len(configs)
-        keys[key], generated = _generate(
-            configs[key], cap, plans[key],
-            progress=lambda f, i=i, key=key: bar.progress(
-                min(max((i + f) / n, 0.0), 1.0), text=f"Simulating variant {key}… {(i + f) / n:.0%}"),
-            on_wait=lambda: bar.progress(i / n, text="Another scenario is being generated, waiting…"),
-        )
-        runs[key] = generated.run
+    """Each variant through the run cache, one after another, under the generation lock; every variant is
+    composed and checked against the cap before either is simulated (CapExceeded names the variant). Returns
+    what the session shows."""
+    keys = {key: _key(variant_config(cfg, key), cap) for key in cfg.variants}
+    n = len(keys)
+
+    def fill() -> dict:
+        runs = {key: _cache().get(k) for key, k in keys.items()}
+        if any(r is None for r in runs.values()):
+            configs, plans = csrun.pair_plans(cfg, cap)
+            for i, key in enumerate(configs):
+                found = _cache().get(keys[key])  # also marks it recently used: making room keeps it
+                runs[key] = found if found is not None else _simulate(
+                    keys[key], configs[key], plans[key],
+                    lambda f, i=i, key=key: bar.progress(
+                        min(max((i + f) / n, 0.0), 1.0), text=f"Simulating variant {key}… {(i + f) / n:.0%}"))
+        return {key: r.run for key, r in runs.items()}
+
+    runs = app_view.exclusive(_generation_lock(), fill,
+                              on_wait=lambda: bar.progress(0.0, text="Another scenario is being generated, waiting…"))
     return {"keys": keys, "config": cfg, "match": csrun.match_report(runs, cfg.match)}
 
 
@@ -285,7 +314,10 @@ if clicked:
         st.error(f"Invalid configuration: {exc}")
     except csrun.CapExceeded as exc:
         hint = " (save the edited YAML to a file and pass its path)" if edited else ""
-        st.error(f"{exc}\n\nRun it locally with `csgen generate {name} --seed {seed}`{hint}.")
+        command = app_view.local_command(
+            name, seed=seed, intensity=float(st.session_state["intensity"]),
+            duration_min=float(st.session_state["duration_min"]), resolution=bool(st.session_state["resolution"]))
+        st.error(f"{exc}\n\nRun it locally with `{command}`{hint}.")
     except SimError as exc:
         st.error(f"The simulation failed: {exc}")
     except Exception as exc:  # last resort: never show a traceback for editor input
@@ -358,7 +390,7 @@ def _hotspots_and_checks(run, title_prefix: str = "", stacked: bool = False) -> 
 
 def _run_tiles(s: dict, wide: bool = False) -> str:
     return sty.stat_tiles(
-        [("Aircraft", s["aircraft"]), ("Peak", s["peak_in_airspace"]), ("Interactions", s["interactions"]),
+        [("Aircraft", s["aircraft"]), ("Peak", s["peak_in_airspace"]), ("Interacting pairs", s["interactions"]),
          ("Conflicts", s["conflicts"]), ("LoS", s["los"]), ("Warnings", s["warnings"])],
         alert=frozenset({"LoS", "Warnings"}), wide=wide)
 
@@ -397,8 +429,8 @@ def _placeholder(cfg, message: str, live: bool) -> None:
     parts = (("Variants", ", ".join(cfg.variants)) if cfg.variants is not None
              else ("Blocks", str(len(cfg.blocks))))
     readout_slot.html(sty.readout(cfg.name, [
-        ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"), parts],
-        live=live))
+        ("Airspace", f"{a.width_nm:g}×{a.height_nm:g} NM"), ("Levels", f"FL{a.fl_min}–{a.fl_max}"), parts,
+        ("Mode", _mode())], live=live))
     if cfg.variants is None:
         _map(airspace, [_message_layer(airspace, message)])
     else:
@@ -458,7 +490,7 @@ if shown["config"] is not None:
     readout_slot.html(sty.readout(cfg.name, [
         ("Seed", str(cfg.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
         ("Match", app_view.MATCH_LABELS[cfg.match]), *([("Wind", wind)] if wind else []),
-        ("In view", " · ".join(f"{k.upper()} {n}" for k, n in in_view.items()) + " ac")],
+        ("In view", " · ".join(f"{k.upper()} {n}" for k, n in in_view.items()) + " ac"), ("Mode", _mode())],
         live=True, now=_clock(first, t_min)))
     _timeline_and_sliders(app_view.pair_timeline_frame({k: v.run.plan for k, v in views.items()}), first, t_min)
     for col, (key, view) in zip(st.columns(len(views), gap="large"), views.items()):
@@ -482,7 +514,8 @@ in_view = _scope(generated, t_min, fl_range)
 wind = app_view.wind_text(plan)
 readout_slot.html(sty.readout(run.config.name, [
     ("Seed", str(run.config.seed)), ("Levels", f"FL{fl_range[0]}–{fl_range[1]}"),
-    *([("Wind", wind)] if wind else []), ("In view", f"{in_view} ac")], live=True, now=_clock(plan, t_min)))
+    *([("Wind", wind)] if wind else []), ("In view", f"{in_view} ac"), ("Mode", _mode())],
+    live=True, now=_clock(plan, t_min)))
 _timeline_and_sliders(app_view.timeline_frame(plan), plan, t_min)
 _hotspots_and_checks(run)
 

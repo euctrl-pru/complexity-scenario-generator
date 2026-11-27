@@ -392,7 +392,9 @@ def test_failed_generation_leaves_cached_runs_in_place(monkeypatch):
         at.number_input(key="seed").set_value(seed)
         at.button(key="generate").click().run()
         assert len(at.error) == 1
-    assert len(app_view.run_cache()) == entries
+    # a failed generation stores nothing; before each, room was made for one new run (at most one eviction)
+    cache = app_view.run_cache()
+    assert len(cache) == min(entries, cache.max_entries - 1)
     at.number_input(key="seed").set_value(0)
     at.button(key="generate").click().run()  # served from the cache: simulate_plan would raise
     assert not at.error and _shown_runs(at)[""] is good
@@ -418,3 +420,161 @@ def test_notes_are_shown_under_the_checks():
     assert not at.exception and not at.error and _results_shown(at)
     assert any("3 flight(s) not created" in i.value for i in at.info)  # compose's note
     assert any("two: 3 of its 3 flights were not created" in w.value for w in at.warning)
+
+
+# --- final review: cap in compose, compose under the lock, memory headroom, mode shown ----------------------
+
+def _readout(at) -> str:
+    return next(h.proto.body for h in at.get("html") if "cs-readout" in h.proto.body)
+
+
+def test_readout_shows_the_mode_local():
+    at = _app()
+    assert "LOCAL · no cap" in _readout(at)
+    at.button(key="generate").click().run()
+    assert "LOCAL · no cap" in _readout(at) and _results_shown(at)
+
+
+def test_readout_shows_the_mode_hosted(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    at = _app()
+    assert "HOSTED · cap 250 / 3 h" in _readout(at)
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "40")
+    monkeypatch.setenv("CSGEN_MAX_DURATION_H", "1.5")
+    at.button(key="generate").click().run()
+    assert not at.error and "HOSTED · cap 40 / 1.5 h" in _readout(at) and _results_shown(at)
+
+
+@pytest.mark.parametrize("name, value", [("CSGEN_MAX_SIMULTANEOUS", "many"), ("CSGEN_MAX_SIMULTANEOUS", "0"),
+                                         ("CSGEN_MAX_DURATION_H", "3h"), ("CSGEN_MAX_DURATION_H", "nan")])
+def test_malformed_cap_setting_is_an_error_box_not_a_traceback(monkeypatch, name, value):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv(name, value)
+    simulated = []
+    monkeypatch.setattr(run_module, "simulate_plan", lambda *a, **k: simulated.append(a))
+    at = _app()
+    assert not at.exception and "HOSTED · cap misconfigured" in _readout(at)
+    at.button(key="generate").click().run()
+    assert not at.exception
+    assert len(at.error) == 1 and name in at.error[0].value and simulated == []
+
+
+def test_cap_message_command_carries_the_controls(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setenv("CSGEN_MAX_SIMULTANEOUS", "2")
+    at = _app(duration_min=25)
+    at.number_input(key="seed").set_value(5)
+    at.slider(key="intensity").set_value(0.8)
+    at.toggle(key="resolution").set_value(True)
+    at.button(key="generate").click().run()
+    assert len(at.error) == 1
+    assert ("`csgen generate crossing_flows --seed 5 --intensity 0.8 --duration-min 25 --resolution`"
+            in at.error[0].value)
+
+
+def test_a_plan_far_over_the_cap_is_refused_in_compose_before_its_costly_passes(monkeypatch):
+    from csgen import compose as compose_module
+
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    monkeypatch.setattr(compose_module, "drop_creation_conflicts",
+                        lambda *a, **k: pytest.fail("the creation pass ran on an oversized plan"))
+    at = _app(duration_min=120)
+    at.text_area(key="yaml").set_value(
+        "name: huge\nairspace: {}\noptions: {}\nblocks:\n"
+        "  - {type: stream, id: s, through: [0, 0], track: 90, fl: 350, rate_per_h: 8000}\n")
+    at.button(key="generate").click().run()
+    assert not at.exception
+    assert len(at.error) == 1 and "plans more than 10000 flights" in at.error[0].value
+    assert "csgen generate huge" in at.error[0].value
+
+
+def _track_lock(monkeypatch) -> list:
+    """`held` is non-empty while a function runs under `app_view.exclusive` (the generation lock)."""
+    held: list = []
+    real = app_view.exclusive
+
+    def exclusive(lock, fn, **kw):
+        def inner():
+            held.append(True)
+            try:
+                return fn()
+            finally:
+                held.pop()
+        return real(lock, inner, **kw)
+
+    monkeypatch.setattr(app_view, "exclusive", exclusive)
+    return held
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_compose_runs_under_the_generation_lock(monkeypatch, pair):
+    from csgen import compose as compose_module
+
+    held = _track_lock(monkeypatch)
+    composed = []
+    real = compose_module.compose
+
+    def compose(cfg, cap=None):
+        composed.append(bool(held))
+        return real(cfg, cap)
+
+    monkeypatch.setattr(compose_module, "compose", compose)
+    monkeypatch.setattr(run_module, "compose", compose)
+    at = _pair_app(duration_min=6) if pair else _app(duration_min=6)
+    at.number_input(key="seed").set_value(31)  # nothing cached under this seed and duration
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error
+    assert composed == [True] * (2 if pair else 1)
+
+
+def test_hosted_cache_keeps_at_most_one_finished_run_while_another_generates(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    resident = []
+    real = run_module.simulate_plan
+
+    def simulate_plan(*a, **k):
+        resident.append(len(app_view.run_cache()))
+        return real(*a, **k)
+
+    monkeypatch.setattr(run_module, "simulate_plan", simulate_plan)
+    at = _app(duration_min=6)
+    for seed in (41, 42, 43, 44):
+        at.number_input(key="seed").set_value(seed)
+        at.button(key="generate").click().run()
+        assert not at.exception and not at.error
+    assert app_view.run_cache().max_entries == 2
+    assert len(resident) == 4 and max(resident) <= 1 and resident[-1] == 1
+    assert len(app_view.run_cache()) == 2  # the last two runs
+
+
+def test_hosted_pair_fits_the_cache(monkeypatch):
+    monkeypatch.setenv("CSGEN_HOSTED", "1")
+    at = _app(duration_min=6)
+    at.number_input(key="seed").set_value(45)
+    at.button(key="generate").click().run()  # a single run is cached first
+    resident = []
+    real = run_module.simulate_plan
+    monkeypatch.setattr(run_module, "simulate_plan",
+                        lambda *a, **k: (resident.append(len(app_view.run_cache())), real(*a, **k))[1])
+    at = _pair_app(duration_min=6)
+    at.number_input(key="seed").set_value(46)
+    at.button(key="generate").click().run()
+    assert not at.exception and not at.error and _shown(at, "match")
+    assert resident == [1, 1]  # the earlier run while a is generated, then a while b is
+    assert all(v is not None for v in _shown_runs(at).values())  # both variants are resident afterwards
+
+
+def test_simulation_failure_is_one_error_box(monkeypatch):
+    from csgen.sim import SimError
+
+    def fail(*a, **k):
+        raise SimError("", "ValueError: NaN (while stepping at T+125 s)", simt=125.0)
+
+    monkeypatch.setattr(run_module, "simulate_plan", fail)
+    at = _app(duration_min=6)
+    at.number_input(key="seed").set_value(47)
+    at.button(key="generate").click().run()
+    assert not at.exception
+    assert len(at.error) == 1
+    assert at.error[0].value == "The simulation failed: minisky failed: ValueError: NaN (while stepping at T+125 s)"
+    assert not _shown(at, "stats") and "shown" not in at.session_state

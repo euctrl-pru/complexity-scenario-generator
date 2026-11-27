@@ -11,6 +11,7 @@ import numpy as np
 
 from shapely.geometry import LineString, Point, Polygon
 
+from csgen.cap import Cap, CapExceeded
 from csgen.config import BlockBase, BlockedAreaConfig, ConfigError, ScenarioConfig, WindConfig, effective_intensity
 from csgen.model import Airspace, BlockedArea, Flight, Hotspot, Options, Plan, Wind
 from csgen.check import planned_conflicts
@@ -55,6 +56,9 @@ class Ctx:
     wind: Wind | None
     # Burst size each block's bunched streams actually got (the smallest over its streams).
     effective_burst: dict[str, int] = field(default_factory=dict)
+    # With a hosted cap: the cap, and the number of flights at which building stops (`Cap.max_flights`).
+    cap: Cap | None = None
+    max_flights: int | None = None
     _prefixes: dict[str, str] = field(default_factory=dict, repr=False)
     _counters: dict[str, int] = field(default_factory=dict, repr=False)
     _issued: set[str] = field(default_factory=set, repr=False)
@@ -71,7 +75,10 @@ class Ctx:
         return self._prefixes[block_id]
 
     def callsign(self, block_id: str) -> str:
-        """Unique across the plan: block prefix plus a counter of at least 3 digits."""
+        """Unique across the plan: block prefix plus a counter of at least 3 digits. Every flight gets its
+        callsign here, so this is also where a plan far beyond the hosted cap stops being built."""
+        if self.max_flights is not None and len(self._issued) >= self.max_flights:
+            raise CapExceeded(None, self.duration_s / 3600.0, self.cap, total=self.max_flights)
         prefix = self._prefix(block_id)
         while True:
             n = self._counters.get(block_id, 0) + 1
@@ -318,7 +325,31 @@ def _creation_loss_warnings(kept: list[Flight], dropped: list[Flight]) -> list[s
     ]
 
 
-def compose(cfg: ScenarioConfig) -> Plan:
+EARLY_CAP_MARGIN = 1.1  # see `compose`
+
+
+def peak_simultaneous(flights: list[Flight], airspace: Airspace, wind: Wind | None, duration_s: float) -> int:
+    """Max simultaneous aircraft, each counted from t_entry to its deletion (`t_delete`, half-open)."""
+    events: list[tuple[float, int]] = []
+    for f in flights:
+        if f.t_entry >= duration_s:
+            continue  # never created
+        events.append((f.t_entry, 1))
+        events.append((t_delete(f, airspace, wind), -1))
+    events.sort()  # at equal times the departure (-1) sorts before the arrival (+1)
+    peak = cur = 0
+    for _, d in events:
+        cur += d
+        peak = max(peak, cur)
+    return peak
+
+
+def compose(cfg: ScenarioConfig, cap: Cap | None = None) -> Plan:
+    """The plan of `cfg`. With a `cap` (the hosted app), a plan far too large is refused with CapExceeded
+    before the passes whose cost grows with its size (rerouting, the creation rule, the planned-conflict
+    check): one longer than the cap allows, one with more than `cap.max_flights` flights, or one whose built
+    flights put more than EARLY_CAP_MARGIN times the cap's aircraft in the air at once. A plan that passes may
+    still be just over the cap: `run.check_cap` decides that on the finished plan."""
     import csgen.blocks  # noqa: F401  (registers the block builders)
     from csgen.modifiers import apply_modifiers, validate_modifiers
 
@@ -331,6 +362,8 @@ def compose(cfg: ScenarioConfig) -> Plan:
             _VALIDATORS[block.type](cfg, block)
         validate_modifiers(cfg, block)
     duration_s = cfg.duration_min * 60.0
+    if cap is not None and duration_s / 3600.0 > cap.max_duration_h:
+        raise CapExceeded(None, duration_s / 3600.0, cap)
     areas = blocked_areas_of(cfg, airspace, duration_s)
 
     wind = wind_of(cfg)
@@ -339,13 +372,18 @@ def compose(cfg: ScenarioConfig) -> Plan:
         resolution=o.resolution, sim_dt_s=o.sim_dt_s, sample_s=o.sample_s,
         start_time=datetime.fromisoformat(o.start_time), wind=wind,
     )
-    ctx = Ctx(cfg, airspace, duration_s, np.random.default_rng(cfg.seed), wind)
+    ctx = Ctx(cfg, airspace, duration_s, np.random.default_rng(cfg.seed), wind, cap=cap,
+              max_flights=None if cap is None else cap.max_flights(duration_s / 3600.0))
     flights: list[Flight] = []
     hotspots: list[Hotspot] = []
     for block in cfg.blocks:
         out = apply_modifiers(block, _BUILDERS[block.type](block, ctx), ctx)
         flights += out.flights
         hotspots += out.hotspots
+    if cap is not None:
+        peak = peak_simultaneous(flights, airspace, wind, duration_s)
+        if peak > EARLY_CAP_MARGIN * cap.max_simultaneous:
+            raise CapExceeded(peak, duration_s / 3600.0, cap)
     warnings: list[str] = []
     if areas:
         flights, hotspots = _apply_areas(cfg, airspace, areas, wind, flights, hotspots, warnings)

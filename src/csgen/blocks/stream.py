@@ -145,6 +145,7 @@ def ref_times(
     BURST_GAP_S apart around evenly spaced centres; the burst is reduced where neighbouring bursts would
     overlap. `offset_s` is a phase offset: the pattern is shifted and wrapped around the duration.
     """
+    check_count(rate_per_h * duration_s / 3600.0, field, f"{rate_per_h:g}/h over {duration_s / 3600.0:g} h")
     n = int(round(rate_per_h * duration_s / 3600.0))
     if n <= 0 or rate_per_h <= 0:
         return np.zeros(0)
@@ -170,6 +171,16 @@ def ref_times(
     else:
         raise ValueError(f"unknown spacing {spacing!r}")
     return np.sort((t + offset_s) % duration_s) if offset_s else t
+
+
+MAX_STREAM_FLIGHTS = 100_000
+
+
+def check_count(n: float, field: str, what: str) -> None:
+    """ConfigError naming `field` when a stream would hold more than MAX_STREAM_FLIGHTS aircraft: nothing is
+    built for a rate that could not be composed in reasonable time and memory."""
+    if not n <= MAX_STREAM_FLIGHTS:
+        raise ConfigError(f"{field}: {what} is {n:,.0f} aircraft; a stream holds at most {MAX_STREAM_FLIGHTS:,}")
 
 
 def bunched_burst(rate_per_h: float, duration_s: float, burst: int) -> int:
