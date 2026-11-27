@@ -412,6 +412,43 @@ diversion starting from that point. Flights entering later are routed around
 from the start. The hotspot label covers the area around the blocked region
 from closure time until the rerouted flow has settled (default: 20 minutes).
 
+### As built (2026-11-27)
+
+Rulings made while building that change the text above. Where they differ, these win; the README
+describes the tool as built.
+
+- **Hosted cap** confirmed at 250 simultaneous aircraft and 3 h (the Streamlit section's 300 is
+  superseded). Measured: a cap-sized free-route run generates in about 27 s, peaks at about 600 MB and
+  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at about 615 MB. The cap is on
+  only with `CSGEN_HOSTED=1`. Hosted, one generation runs at a time across sessions, and runs are kept in
+  memory for 30 minutes (at most 2 runs).
+- **Labels cover the airspace only.** Routes start and end 20 NM beyond the boundary; encounters in that
+  run-in and run-out are not labelled and must be clipped when scoring.
+- **Warm start**: traffic is present from t = 0, created mid-route.
+- **Crossing and merge footprints** have radius clamp(10 / sin(θ/2), 15, 60) NM for convergence angle θ,
+  not a fixed 15 NM, so interactions at shallow angles stay inside.
+- **Spacing**: a merge keeps the merged flow at least 50 s apart; random spacing has the same minimum gap.
+- **Disorder** traffic is confined to its region grown by 20 NM, which is its label.
+- **Blocked areas** are labelled with a ring around the area sized from the planned detours (at least
+  20 NM; about 45–50 NM in the avoidance presets) for the whole active window; the 20-minute transient
+  after a mid-run closure is `params.settle_until`, not the label's end. Flights inside the area when it
+  closes, holds and commanded level changes are not rerouted, with a warning.
+- **Wind** is constant (no layers); its label is the whole airspace for the whole run, scored separately.
+- **Modifiers** each add their own hotspot (a 5 NM corridor per level band, or a 10 NM disc for a turn).
+- **Evidence** statistics are checked over the hotspot footprint, not per grid cell. Interactions are
+  computed every 30 s.
+- **minisky 0.0.2**: no holding command (holds are racetrack routes of fly-turn waypoints); climbs and
+  descends on a fixed 3000 ft per 10 NM path, which compose plans on; the event descends at the steepest
+  rate minisky flies for the type (about 3170 ft/min for the A333), not 6000 ft/min.
+- **Checks** also run at compose time: a planned loss of separation inside the airspace but outside every
+  hotspot is a warning. After simulation, flights not holding their planned level are warned too.
+- **Bundle** adds `conflicts` and `flights` (planned and flown routes) tables. Bundles are byte-identical
+  for the same config and seed, across processes.
+- **Matched pairs**: `matched_density` is matched at its own 120-minute duration; `matched_interactions`
+  up to 15 aircraft/h per stream.
+- **Conflict resolution** on fails for presets whose plan puts two aircraft at one point at t = 0 (11 of
+  27): minisky's MVP resolution produces NaN positions there. Open.
+
 ## Left to the builder
 
 - Verifying the unverified minisky features listed above, and for any that
