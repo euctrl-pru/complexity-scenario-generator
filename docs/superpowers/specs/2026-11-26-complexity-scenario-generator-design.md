@@ -419,7 +419,7 @@ describes the tool as built.
 
 - **Hosted cap** confirmed at 250 simultaneous aircraft and 3 h (the Streamlit section's 300 is
   superseded). Measured: a cap-sized free-route run generates in about 27 s, peaks at about 600 MB and
-  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at about 615 MB. The cap is on
+  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at 595–615 MB. The cap is on
   only with `CSGEN_HOSTED=1`. Hosted, one generation runs at a time across sessions, and runs are kept in
   memory for 30 minutes (at most 2 runs).
 - **Labels cover the airspace only.** Routes start and end 20 NM beyond the boundary; encounters in that
