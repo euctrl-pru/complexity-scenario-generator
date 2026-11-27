@@ -7,17 +7,19 @@ from dataclasses import replace
 from typing import Literal
 
 import numpy as np
+from pydantic import Field
 from shapely.geometry import LineString, Polygon
 
 from csgen import geo
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, CasKt, Mach, Rate, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import Airspace, Flight, Hotspot, RoutePoint, Wind
 from csgen.timing import leg_times, position_at, route_times
 
 CORRIDOR_HALF_WIDTH_NM = 5.0
+MIN_CHORD_NM = 1.0  # a route must cross at least this much of the airspace
 BURST_GAP_S = 60.0  # between members of a burst
 # Closest planned in-trail spacing, about 6.5 NM at M0.78: with conflict resolution off, two aircraft on the
 # same route, level and speed closer than ~5 NM stay in conflict for the whole route.
@@ -30,14 +32,14 @@ class StreamConfig(BlockBase):
     through: tuple[float, float]
     track: float
     fl: int
-    rate_per_h: float | None = None  # None -> lerp(rate_min, rate_max, intensity)
-    rate_min: float = 4  # used only when rate_per_h is None
-    rate_max: float = 30
-    mach: float = 0.78
-    cas_kt: float | None = None
+    rate_per_h: Rate | None = None  # None -> lerp(rate_min, rate_max, intensity)
+    rate_min: Rate = 4  # used only when rate_per_h is None
+    rate_max: Rate = 30
+    mach: Mach = 0.78
+    cas_kt: CasKt | None = None
     typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
-    burst: int = 4  # used only when bunched
+    burst: int = Field(4, ge=1)  # used only when bunched
     label_density: bool = False
 
 
@@ -51,7 +53,20 @@ def chord_ends(
     x0, y0 = through_xy
     reach = 10.0 * max(local_poly.bounds[2] - local_poly.bounds[0], local_poly.bounds[3] - local_poly.bounds[1])
     chord = LineString([(x0 - ux * reach, y0 - uy * reach), (x0 + ux * reach, y0 + uy * reach)]).intersection(local_poly)
+    if chord.geom_type != "LineString" or chord.length < MIN_CHORD_NM:
+        raise ConfigError(f"the line through {list(through_xy)} along track {track:g} crosses less than "
+                          f"{MIN_CHORD_NM:g} NM of the airspace")
     return chord.coords[0], chord.coords[-1]
+
+
+def check_line(cfg: ScenarioConfig, block_id: str, field: str, through_xy: tuple[float, float], track: float) -> None:
+    """ConfigError '<block id>.<field>: ' when the line through `through_xy` along `track` does not cross the
+    airspace (a point on the boundary with a track along or away from it): there is no route to fly."""
+    a = cfg.airspace
+    try:
+        chord_ends(Airspace.rectangle(a.center, a.width_nm, a.height_nm, a.fl_min, a.fl_max), through_xy, track)
+    except ConfigError as exc:
+        raise ConfigError(f"{block_id}.{field}: {exc}") from None
 
 
 def along(xy: tuple[float, float], track: float, dist_nm: float) -> tuple[float, float]:
@@ -253,6 +268,7 @@ def flights_on_route(
 
 def _validate(cfg: ScenarioConfig, block: StreamConfig) -> None:
     check_point(cfg, block.id, "through", block.through)
+    check_line(cfg, block.id, "through", block.through, block.track)
     check_fl(cfg, block.id, "fl", block.fl)
 
 

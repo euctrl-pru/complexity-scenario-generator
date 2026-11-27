@@ -8,10 +8,10 @@ from typing import Literal
 from csgen.blocks.common import (
     active_window, check_timing, hotspot_for_point, interaction_radius_nm, meeting_clear_s, window_ref_times,
 )
-from csgen.blocks.stream import StreamConfig, make_stream
+from csgen.blocks.stream import StreamConfig, check_line, make_stream
 from csgen.compose import BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Mach, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.timing import groundspeed_kt
 
@@ -27,7 +27,7 @@ class CrossingConfig(BlockBase):
     rate_per_h: float | None = None  # per stream; None -> lerp(rate_min, rate_max, intensity)
     rate_min: float = 4  # used only when rate_per_h is None
     rate_max: float = 30
-    mach: float = 0.78
+    mach: Mach = 0.78
     typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     radius_nm: float | None = None  # None -> interaction_radius_nm(angle)
@@ -38,6 +38,8 @@ class CrossingConfig(BlockBase):
 def _validate(cfg: ScenarioConfig, block: CrossingConfig) -> None:
     check_timing(block, positive=("radius_nm",), rates=("rate_per_h", "rate_min", "rate_max"))
     check_point(cfg, block.id, "at", block.at)
+    for track in (block.track, block.track + block.angle):
+        check_line(cfg, block.id, "at", block.at, track)
     check_fl(cfg, block.id, "fl", block.fl)
     if block.fl_b is not None:
         check_fl(cfg, block.id, "fl_b", block.fl_b)

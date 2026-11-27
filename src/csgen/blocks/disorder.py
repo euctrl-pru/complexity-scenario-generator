@@ -14,7 +14,7 @@ from csgen.blocks.common import HOTSPOT_FL_MARGIN
 from csgen.blocks.stream import along, check_count, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, effective_intensity, lerp, register_block,
+    BlockBase, Mach, Typecode, ConfigError, ScenarioConfig, check_fl, effective_intensity, lerp, register_block,
 )
 from csgen.model import Hotspot
 
@@ -29,7 +29,7 @@ class DisorderConfig(BlockBase):
     per_h: float | None = None  # None -> lerp(per_h_min, per_h_max, intensity)
     per_h_min: float = 10  # used only when per_h is None
     per_h_max: float = 120
-    mach: float = 0.78
+    mach: Mach = 0.78
     typecode: Typecode = "B738"  # holds FL370 at M0.78 in minisky; the A320 tops out near FL363
     # Times at the random points: uniformly random, or evenly spread over the run (which keeps the number of
     # aircraft in the region steady, e.g. to match another run's density).

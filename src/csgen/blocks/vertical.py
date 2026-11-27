@@ -10,10 +10,10 @@ from pydantic import Field
 from csgen.blocks.common import (
     CREATION_CLEAR_NM, active_window, check_timing, hotspot_for_point, meeting_clear_s, window_ref_times,
 )
-from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, straight_route
+from csgen.blocks.stream import along, check_line, chord_ends, flights_on_route, local_route, straight_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Mach, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import RoutePoint
 from csgen.timing import CLIMB_FT_PER_NM, DESCENT_FT_PER_NM, groundspeed_kt
@@ -30,7 +30,7 @@ class VerticalConfig(BlockBase):
     from_fl: int  # climbers if to_fl > from_fl, else descenders
     to_fl: int
     mover_rate_per_h: float | None = None  # None -> lerp(2, 24, intensity)
-    mach: float = 0.78
+    mach: Mach = 0.78
     typecode: Typecode = "B38M"  # holds FL390 in minisky; the A320 tops out near FL363
     spacing: Literal["even", "poisson", "bunched"] = "even"
     radius_nm: float = 20
@@ -42,6 +42,8 @@ class VerticalConfig(BlockBase):
 def _validate(cfg: ScenarioConfig, block: VerticalConfig) -> None:
     check_timing(block, positive=("radius_nm",), rates=("cruise_rate_per_h", "mover_rate_per_h"))
     check_point(cfg, block.id, "at", block.at)
+    for track in (block.cruise_track, block.mover_track):
+        check_line(cfg, block.id, "at", block.at, track)
     for name in ("cruise_fl", "from_fl", "to_fl"):
         check_fl(cfg, block.id, name, getattr(block, name))
     if block.to_fl == block.from_fl:

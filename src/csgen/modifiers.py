@@ -27,7 +27,7 @@ from shapely.geometry import Polygon
 
 from csgen import geo
 from csgen.blocks.common import HOTSPOT_FL_MARGIN, HOTSPOT_TIME_MARGIN_S, HOTSPOT_TIME_MARGIN_S_PER_NM
-from csgen.blocks.stream import CORRIDOR_HALF_WIDTH_NM
+from csgen.blocks.stream import CORRIDOR_HALF_WIDTH_NM, check_line
 from csgen.compose import BlockOutput, Ctx
 from csgen.config import (
     BlockBase, ConfigError, ModifierConfig, ScenarioConfig, check_point, effective_intensity, lerp,
@@ -165,6 +165,7 @@ def _validate_turn(cfg: ScenarioConfig, block: BlockBase, m: TurnConfig, where: 
             f"{where}.at: {list(m.at)} must lie on the stream's line at or after its through point "
             f"{list(block.through)} along track {block.track:g} ({off:.1f} NM off the line, {ahead:.1f} NM ahead)"
         )
+    check_line(cfg, where, "at", m.at, block.track + m.turn_angle(effective_intensity(cfg, m)))
 
 
 # --- application ----------------------------------------------------------------------------------------

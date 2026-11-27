@@ -7,10 +7,10 @@ from typing import Literal
 from csgen.blocks.common import (
     CREATION_CLEAR_NM, active_window, check_timing, corridor_hotspot, window_ref_times,
 )
-from csgen.blocks.stream import entry_offset_s, flights_on_route, straight_route
+from csgen.blocks.stream import check_line, entry_offset_s, flights_on_route, straight_route
 from csgen.compose import BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Mach, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.geo import distance_nm
 from csgen.model import RoutePoint
@@ -24,7 +24,7 @@ class OppositeConfig(BlockBase):
     track: float
     fl: int = 350
     rate_per_h: float | None = None  # per direction; None -> lerp(4, 30, intensity)
-    mach: float = 0.78
+    mach: Mach = 0.78
     typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     half_width_nm: float = 5
@@ -35,6 +35,7 @@ class OppositeConfig(BlockBase):
 def _validate(cfg: ScenarioConfig, block: OppositeConfig) -> None:
     check_timing(block, positive=("half_width_nm",), rates=("rate_per_h",))
     check_point(cfg, block.id, "through", block.through)
+    check_line(cfg, block.id, "through", block.through, block.track)
     check_fl(cfg, block.id, "fl", block.fl)
 
 

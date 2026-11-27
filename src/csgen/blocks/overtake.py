@@ -12,11 +12,11 @@ from csgen.blocks.common import (
     CREATION_CLEAR_NM, active_window, check_timing, corridor_hotspot, window_ref_times,
 )
 from csgen.blocks.stream import (
-    MIN_GAP_S, along, chord_ends, entry_offset_s, flights_on_route, local_route, straight_route,
+    MIN_GAP_S, along, check_line, chord_ends, entry_offset_s, flights_on_route, local_route, straight_route,
 )
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, ConfigError, Mach, ScenarioConfig, Typecode, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.timing import groundspeed_kt, route_times
 
@@ -30,8 +30,8 @@ class OvertakeConfig(BlockBase):
     through: tuple[float, float]
     track: float
     fl: int = 350
-    slow_mach: float = 0.70
-    fast_mach: float = 0.84
+    slow_mach: Mach = 0.70
+    fast_mach: Mach = 0.84
     slow_rate_per_h: float = 12
     fast_rate_per_h: float | None = None  # None -> lerp(2, 20, intensity)
     typecode: Typecode = "B788"  # flies M0.84 in minisky; the A320 and B738 are capped near M0.80
@@ -44,6 +44,10 @@ class OvertakeConfig(BlockBase):
 def _validate(cfg: ScenarioConfig, block: OvertakeConfig) -> None:
     check_timing(block, positive=("half_width_nm",), rates=("slow_rate_per_h", "fast_rate_per_h"))
     check_point(cfg, block.id, "through", block.through)
+    check_line(cfg, block.id, "through", block.through, block.track)
+    if not block.fast_mach > block.slow_mach:
+        raise ConfigError(f"{block.id}.fast_mach: must be above slow_mach ({block.slow_mach:g}), "
+                          f"got {block.fast_mach:g}")
     check_fl(cfg, block.id, "fl", block.fl)
 
 

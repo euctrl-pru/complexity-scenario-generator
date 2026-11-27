@@ -14,9 +14,9 @@ import numpy as np
 
 from csgen import geo
 from csgen.blocks.common import HOTSPOT_TIME_MARGIN_S
-from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route
+from csgen.blocks.stream import along, check_line, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register, wind_of
-from csgen.config import BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, register_block
+from csgen.config import BlockBase, Mach, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, register_block
 from csgen.model import Hotspot, Wind
 from csgen.timing import groundspeed_kt
 
@@ -40,7 +40,7 @@ class EventConfig(BlockBase):
     to_fl: int = 250
     t_min: float  # time the descent starts, at `at`
     typecode: Typecode = "A333"  # holds FL390 at M0.78 and descends steepest of the types that do
-    mach: float = 0.78
+    mach: Mach = 0.78
     radius_nm: float = 15
 
 
@@ -66,6 +66,7 @@ def _validate(cfg: ScenarioConfig, block: EventConfig) -> None:
     if block.t_min < 0:
         raise ConfigError(f"{block.id}.t_min: must be >= 0, got {block.t_min:g}")
     check_point(cfg, block.id, "at", block.at)
+    check_line(cfg, block.id, "at", block.at, block.track)
     check_fl(cfg, block.id, "from_fl", block.from_fl)
     check_fl(cfg, block.id, "to_fl", block.to_fl)
     if block.to_fl >= block.from_fl:

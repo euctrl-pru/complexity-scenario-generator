@@ -11,10 +11,10 @@ from pydantic import Field
 from csgen.blocks.common import (
     active_window, check_timing, fold_angle, hotspot_for_point, interaction_radius_nm, window_ref_times,
 )
-from csgen.blocks.stream import MIN_GAP_S, along, chord_ends, flights_on_route, local_route
+from csgen.blocks.stream import MIN_GAP_S, along, check_line, chord_ends, flights_on_route, local_route
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, Mach, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 
 
@@ -27,7 +27,7 @@ class MergeConfig(BlockBase):
     fl: int = 350
     # Per inbound stream; None -> lerp(4, min(20, max_rate_per_h(n)), intensity) for n inbound streams.
     rate_per_h: float | None = None
-    mach: float = 0.78
+    mach: Mach = 0.78
     typecode: Typecode = "A320"
     spacing: Literal["even", "poisson", "bunched"] = "even"
     # Sigma of the normal jitter on each aircraft's time at the fix, clipped so neighbours in the merged
@@ -49,6 +49,8 @@ def max_rate_per_h(n_streams: int) -> float:
 def _validate(cfg: ScenarioConfig, block: MergeConfig) -> None:
     check_timing(block, positive=("radius_nm",), rates=("rate_per_h", "jitter_s"))
     check_point(cfg, block.id, "at", block.at)
+    for track in (*block.in_tracks, block.out_track):
+        check_line(cfg, block.id, "at", block.at, track)
     check_fl(cfg, block.id, "fl", block.fl)
     n = len(block.in_tracks)
     if block.rate_per_h is not None and block.rate_per_h > max_rate_per_h(n):

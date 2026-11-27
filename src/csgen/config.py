@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+from datetime import datetime
 from importlib import resources
 import re
 import warnings
@@ -69,21 +70,39 @@ def check_safe_id(value: str) -> str:
 
 Typecode = Annotated[str, AfterValidator(check_typecode)]
 SafeId = Annotated[str, AfterValidator(check_safe_id)]
+# Speeds a jet or turboprop can be planned at: outside these the planning estimate and the simulator part ways
+# (and a speed of 0 divides by zero).
+Mach = Annotated[float, Field(ge=0.2, le=0.95)]
+CasKt = Annotated[float, Field(ge=100.0, le=400.0)]
+Rate = Annotated[float, Field(ge=0.0)]  # aircraft per hour
 
 
 class AirspaceConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     center: tuple[float, float] = (50.0, 5.0)  # (lat, lon)
-    width_nm: float = 200.0
-    height_nm: float = 200.0
-    fl_min: int = 245
-    fl_max: int = 410
+    width_nm: float = Field(200.0, gt=0.0)
+    height_nm: float = Field(200.0, gt=0.0)
+    fl_min: int = Field(245, ge=0)
+    fl_max: int = Field(410, le=600)
+
+    @field_validator("center")
+    @classmethod
+    def _on_the_globe(cls, v: tuple[float, float]) -> tuple[float, float]:
+        if not (-80.0 <= v[0] <= 80.0 and -180.0 <= v[1] <= 180.0):
+            raise ValueError(f"(lat, lon) must be within +-80 and +-180 degrees, got {list(v)}")
+        return v
+
+    @model_validator(mode="after")
+    def _band(self) -> AirspaceConfig:
+        if not self.fl_min < self.fl_max:
+            raise ValueError(f"fl_max: must be above fl_min ({self.fl_min}), got {self.fl_max}")
+        return self
 
 
 class WindConfig(BaseModel):
     """Constant wind for the whole run, blowing *from* `direction_deg`."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     direction_deg: float = 270
     speed_kt: float | None = Field(None, ge=0.0)  # None -> lerp(0, 120, intensity)
     intensity: float = Field(0.5, ge=0.0, le=1.0)
@@ -94,18 +113,35 @@ class WindConfig(BaseModel):
 
 
 class OptionsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     resolution: bool = False
-    sim_dt_s: float = 5.0
-    sample_s: float = 5.0
+    sim_dt_s: float = Field(5.0, gt=0.0)
+    sample_s: float = Field(5.0, gt=0.0)
     start_time: str = "2026-01-01T00:00:00Z"
     wind: WindConfig | None = None
+
+    @field_validator("start_time")
+    @classmethod
+    def _iso_time(cls, v: str) -> str:
+        try:
+            datetime.fromisoformat(v)
+        except ValueError:
+            raise ValueError(f"must be an ISO 8601 date and time such as 2026-01-01T00:00:00Z, got {_shown(v)}") from None
+        return v
+
+    @model_validator(mode="after")
+    def _sampling(self) -> OptionsConfig:
+        every = round(self.sample_s / self.sim_dt_s)
+        if every < 1 or abs(every * self.sim_dt_s - self.sample_s) > 1e-9 * max(1.0, self.sample_s):
+            raise ValueError(f"sample_s: must be a positive multiple of sim_dt_s ({self.sim_dt_s:g}), "
+                             f"got {self.sample_s:g}")
+        return self
 
 
 class BlockedAreaConfig(BaseModel):
     """A closed region: flights planned through it while it is active are rerouted around it."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: SafeId
     center: tuple[float, float] = (0.0, 0.0)  # local NM
     radius_nm: float | None = Field(None, gt=0.0)  # None -> lerp(10, 40, intensity)
@@ -153,7 +189,7 @@ def _build_blocked_area(raw: Any) -> BlockedAreaConfig:
 class ModifierConfig(BaseModel):
     """Base of the modifier models (registered by `csgen.modifiers`); dispatched on `type`."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     type: str
     intensity: float = Field(0.5, ge=0.0, le=1.0)
     main: bool = False
@@ -191,7 +227,7 @@ def _build_modifier(raw: Any, where: str) -> ModifierConfig:
 
 
 class BlockBase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     type: str
     id: SafeId
     intensity: float = Field(0.5, ge=0.0, le=1.0)
@@ -219,12 +255,18 @@ def register_block(model: type[BlockBase]) -> type[BlockBase]:
     return model
 
 
+_FIELD_MESSAGE = re.compile(r"[a-z][a-z0-9_]*: ")
+
+
 def _format_errors(exc: ValidationError, prefix: str = "") -> str:
     parts = []
     for err in exc.errors():
         loc = ".".join(str(p) for p in err["loc"])
         msg = err["msg"].removeprefix("Value error, ")
-        parts.append(f"{prefix}{loc}: {msg}" if loc else f"{prefix}{msg}")
+        if loc and _FIELD_MESSAGE.match(msg):  # a model-level check that names its field: 'options' + 'sample_s: ...'
+            parts.append(f"{prefix}{loc}.{msg}")
+        else:
+            parts.append(f"{prefix}{loc}: {msg}" if loc else f"{prefix}{msg}")
     return "; ".join(parts)
 
 
@@ -265,10 +307,10 @@ def _build_blocks(raw_blocks: Any) -> Any:
 
 
 class ScenarioConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     name: SafeId
-    seed: int = 0
-    duration_min: float = 120
+    seed: int = Field(0, ge=0, le=2**32 - 1)
+    duration_min: float = Field(120, gt=0.0)
     intensity: float | None = Field(None, ge=0.0, le=1.0)  # preset knob
     airspace: AirspaceConfig
     options: OptionsConfig
@@ -403,19 +445,18 @@ def with_overrides(
     duration_min: float | None = None,
     resolution: bool | None = None,
 ) -> ScenarioConfig:
-    """Return a copy of `cfg` with the given fields replaced; `cfg` is not modified."""
-    new = cfg.model_copy(deep=True)
+    """Return a copy of `cfg` with the given fields replaced; `cfg` is not modified. The result is validated
+    like a loaded config (ConfigError naming the field)."""
+    data = cfg.model_dump(mode="json")
     if seed is not None:
-        new.seed = seed
+        data["seed"] = seed
     if intensity is not None:
-        if not 0.0 <= intensity <= 1.0:
-            raise ConfigError(f"intensity: must be within 0..1, got {intensity}")
-        new.intensity = intensity
+        data["intensity"] = intensity
     if duration_min is not None:
-        new.duration_min = duration_min
+        data["duration_min"] = duration_min
     if resolution is not None:
-        new.options.resolution = resolution
-    return new
+        data["options"]["resolution"] = resolution
+    return load_config(data)
 
 
 def lerp(lo: float, hi: float, intensity: float) -> float:

@@ -16,10 +16,12 @@ from pydantic import Field
 
 from csgen import geo
 from csgen.blocks.common import HOTSPOT_FL_MARGIN, INTERACTION_HALF_RANGE_NM
-from csgen.blocks.stream import along, chord_ends, flights_on_route, local_route, ref_times, straight_route
+from csgen.blocks.stream import (
+    along, check_line, chord_ends, flights_on_route, local_route, ref_times, straight_route,
+)
 from csgen.compose import EXTEND_NM, BlockOutput, Ctx, register
 from csgen.config import (
-    BlockBase, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
+    BlockBase, CasKt, Typecode, ConfigError, ScenarioConfig, check_fl, check_point, effective_intensity, lerp, register_block,
 )
 from csgen.model import Hotspot, RoutePoint
 from csgen.timing import groundspeed_kt, route_times
@@ -43,7 +45,7 @@ class HoldConfig(BlockBase):
     n: int | None = Field(None, ge=1)  # None -> round(lerp(1, 6, intensity))
     leg_nm: float = 8
     laps: int = Field(6, ge=1)
-    cas_kt: float = 230
+    cas_kt: CasKt = 230
     typecode: Typecode = "A320"  # holds 230 kt CAS up to FL360 in minisky
     radius_nm: float | None = None  # None -> default_radius_nm(leg_nm)
     t_start_min: float = Field(5, ge=0)  # first arrival at the fix
@@ -82,6 +84,18 @@ def _validate(cfg: ScenarioConfig, block: HoldConfig) -> None:
             f"{racetrack_reach_nm(block.leg_nm) + 1.0:.1f} NM"
         )
     check_point(cfg, block.id, "at", block.at)
+    # The racetrack and the label's disc lie inside the airspace: a hold at the edge would circle, and be
+    # labelled, partly outside it.
+    radius = default_radius_nm(block.leg_nm) if block.radius_nm is None else block.radius_nm
+    a = cfg.airspace
+    if abs(block.at[0]) + radius > a.width_nm / 2.0 or abs(block.at[1]) + radius > a.height_nm / 2.0:
+        raise ConfigError(
+            f"{block.id}.at: the hold's {radius:.1f} NM disc around {list(block.at)} reaches outside the airspace "
+            f"({a.width_nm:g} x {a.height_nm:g} NM); place the fix at least {radius:.1f} NM inside the boundary"
+        )
+    check_line(cfg, block.id, "at", block.at, block.inbound_track)
+    if block.passing_track is not None:
+        check_line(cfg, block.id, "passing_track", block.at, block.passing_track)
     check_fl(cfg, block.id, "bottom_fl", block.bottom_fl)
     n_max = 6 if block.n is None else block.n  # the preset knob can raise the intensity to 1
     top = block.bottom_fl + 10 * (n_max - 1)
