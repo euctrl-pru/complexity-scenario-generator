@@ -419,7 +419,7 @@ describes the tool as built.
 
 - **Hosted cap** confirmed at 250 simultaneous aircraft and 3 h (the Streamlit section's 300 is
   superseded). Measured: a cap-sized free-route run generates in about 27 s, peaks at about 600 MB and
-  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at 595–615 MB. The cap is on
+  zips to 14 MB; a cap-sized run of streams plus the app's map data peaks at 595–620 MB. The cap is on
   only with `CSGEN_HOSTED=1`. Hosted, one generation runs at a time across sessions, and runs are kept in
   memory for 30 minutes (at most 2 runs).
 - **Labels cover the airspace only.** Routes start and end 20 NM beyond the boundary; encounters in that
@@ -446,8 +446,15 @@ describes the tool as built.
   for the same config and seed, across processes.
 - **Matched pairs**: `matched_density` is matched at its own 120-minute duration; `matched_interactions`
   up to 15 aircraft/h per stream.
-- **Conflict resolution** on fails for presets whose plan puts two aircraft at one point at t = 0 (11 of
-  27): minisky's MVP resolution produces NaN positions there. Open.
+- **No aircraft is created on top of another**: a flight whose creation puts it within 5 NM and less than
+  1000 ft of one already airborne (or created at the same instant) is dropped at compose time, the later in
+  plan order, and reported as a note (`Plan.notes`, not a warning), whatever the resolution setting. These
+  were artefacts of the warm start and shared reference times: an instant loss of separation with
+  resolution off, NaN positions in minisky's MVP resolution with it on.
+- **Conflict resolution** (MVP) works for every preset; it reduces losses of separation but does not
+  guarantee none. Any exception inside minisky is reported as a `SimError` with the simulation time.
+  `wrong_level`'s westbound stream is offset 3 NM so that no two aircraft start exactly above one another
+  1000 ft apart, which MVP cannot handle.
 
 ## Left to the builder
 

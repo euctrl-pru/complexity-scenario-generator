@@ -17,18 +17,19 @@ uv run pytest -q                                              # fast tests; `-m 
 ## Running
 
 **Command line.** `csgen list` prints the presets. `csgen generate <preset name or config.yaml>` writes a
-bundle (below) and prints the aircraft count, the interaction count and any warnings:
+bundle (below) and prints the aircraft count, the interaction count, any warnings and compose's notes:
 
 ```sh
 uv run csgen generate crossing_flows --seed 7 --intensity 0.8 --duration-min 60 --out runs/crossing-hi
 uv run csgen generate my_config.yaml --format csv                  # a config file (see Config reference); CSV tables
-uv run csgen generate merge_point --resolution --duration-min 30   # conflict resolution on (see Known limitations)
+uv run csgen generate crossing_flows --resolution --duration-min 30 # conflict resolution on
 uv run csgen generate matched_interactions --duration-min 30       # a matched pair: two runs in one bundle
 ```
 
 Options: `--seed`, `--intensity` (0–1, the preset's knob), `--duration-min`, `--resolution/--no-resolution`,
 `--format parquet|csv` (default parquet), `--out` (default `runs/<name>-seed<seed>`). The command line has
-no size limit. An invalid config exits with code 2 and a message naming the block and field.
+no size limit. An invalid config exits with code 2 and a message naming the block and field; a failure
+inside the simulator exits with code 2 and a one-line message with the simulation time.
 
 **App.** `uv run streamlit run streamlit_app.py [--server.port N]` opens a single page: preset, intensity,
 seed, duration and conflict resolution in the sidebar, the preset's block parameters, and a YAML editor to
@@ -69,7 +70,7 @@ A bundle is a folder (the app offers it as one zip):
 | `flights.parquet` | the plan: `callsign`, `typecode`, `t_entry` (s), `block_id`, `route` and `planned_route` (JSON lists of points with `lat`, `lon`, `fl`, `mach`, `cas_kt`; `planned_route` is the route before non-conformance offsets or rerouting around a blocked area) |
 | `labels.geojson` | the design labels, one feature per hotspot |
 | `scenario.scn` | the minisky scenario that was flown |
-| `config.yaml` | the full resolved config, with the csgen and minisky versions and the run's warnings under `meta` |
+| `config.yaml` | the full resolved config, with the csgen and minisky versions, the run's warnings and compose's notes under `meta` |
 
 With `--format csv` the four tables are `.csv` files (timestamps in ISO 8601).
 
@@ -152,9 +153,16 @@ floor, `it` time bins from the start; `grid.cell_polygon(ix, iy)` gives a cell's
   to the airspace polygon when scoring.
 - **Warm start.** Traffic is present from t = 0: aircraft that would already be en route are created at
   their planned position mid-route.
+- **No aircraft is created on top of another.** Where blocks share reference times (two streams through
+  one point, the warm start at t = 0), the plan can create an aircraft within 5 NM and less than 1000 ft of
+  one already airborne or created at the same instant. Compose drops the later flight in plan order, takes
+  it out of every hotspot (counted in `params.n_dropped_at_creation`) and says so in a note (`Plan.notes`,
+  printed by the CLI, shown under the app's checks, `meta.notes` in `config.yaml`). Notes are not warnings.
+  This happens whether resolution is on or off, so both give the same plan.
 - **Conflict resolution is off by default** (`options.resolution`), so designed conflicts actually happen.
-  With it on, minisky resolves with MVP and the labels still describe the design (but see Known
-  limitations).
+  With it on, minisky resolves with its MVP method and the labels still describe the design. It reduces
+  losses of separation, without a guarantee of removing them: `crossing_flows` at its defaults has 33
+  pairs in loss of separation with resolution off and none with it on.
 - **Intensity is ordinal within one driver**, not comparable across drivers: 0.5 crossing is not claimed
   equal to 0.5 vertical.
 - **Crossing and merge discs** have a radius of clamp(10 / sin(θ/2), 15, 60) NM for a convergence angle θ
@@ -311,7 +319,7 @@ cap.** When hosted:
 - runs are kept in memory for 30 minutes, at most 2 runs (4 locally); a pair takes two.
 
 Every preset runs under the cap at its defaults. Measured on a laptop (slow tests): a cap-sized run of
-parallel streams with the app's map data peaks at 595–615 MB and simulates in 10–12 s; a cap-sized
+parallel streams with the app's map data peaks at 595–620 MB and simulates in 10–12 s; a cap-sized
 free-route run (245 simultaneous, 3 h) generates in about 27 s, peaks at about 600 MB and zips to 14 MB.
 Streamlit Community Cloud gives an app about 1 GB.
 
@@ -333,14 +341,10 @@ and no navigation data is installed. Facts about 0.0.2 that shape the scenarios:
 
 ## Known limitations
 
-- **Conflict resolution fails on 11 presets.** Where two streams share a point, the plan puts one aircraft
-  of each at exactly that point at t = 0 (warm start; in `wrong_level` 1000 ft apart). With resolution off
-  that is an encounter inside the hotspot; with resolution on, minisky 0.0.2's MVP resolution turns the
-  coincident pair's positions into NaN and the run stops with `ValueError: data must be finite`. Affected at their defaults:
-  `boundary_interactions`, `climb_through_crossing`, `crossing_flows`, `matched_interactions`,
-  `narrow_corridor`, `neighbouring_hotspots`, `opposite_flows`, `shallow_convergence`, `vertical_mix`,
-  `wind`, `wrong_level`. The other presets run with `--resolution` (the deviations it causes can show
-  up as level or timing warnings).
+- minisky 0.0.2's MVP resolution fails (NaN positions) when two aircraft are exactly above one another and
+  close enough vertically to be in conflict, e.g. two streams on one route 1000 ft apart created at the
+  same instant. Such a run stops with a `SimError` (CLI exit code 2, an error box in the app). No preset
+  does this; `wrong_level`'s westbound stream is offset 3 NM for that reason.
 - `neighbouring_hotspots` is two crossings on one east–west line at adjacent levels, each with its own
   eastbound stream, not one shared stream through both.
 - `matched_interactions` is matched only up to 15 aircraft/h per stream (its `rate_max`): above that,
