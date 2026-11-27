@@ -94,9 +94,10 @@ def test_del_omitted_beyond_duration():
 def test_resolution_on_and_wind_header():
     plan = make_plan([one_flight()], resolution=True, wind=Wind(270, 40))
     header = [ln for ln in lines_of(to_scn(plan)) if ln.startswith("00:00:00.00>")]
-    assert header[:3] == [
+    assert header[:4] == [
         "00:00:00.00>ASAS ON",
         "00:00:00.00>RESO MVP",
+        "00:00:00.00>ZONEDH 999FT",
         "00:00:00.00>WIND 50.00000 5.00000 270 40KT",
     ]
     assert "RESO OFF" not in to_scn(plan)

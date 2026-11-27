@@ -97,3 +97,16 @@ def test_crossing_flows_runs_with_conflict_resolution():
     assert "RESO MVP" in run.scn
     pos = run.trajectories[["latitude", "longitude", "altitude", "groundspeed", "track"]].to_numpy(float)
     assert len(pos) and np.isfinite(pos).all()
+
+
+@pytest.mark.parametrize("tracks", [(90, 90), (90, 270)])
+def test_streams_exactly_stacked_1000_ft_apart_fly_with_conflict_resolution(tracks):
+    """Aircraft created exactly above one another at adjacent levels used to stop minisky's MVP resolution
+    (it took them for a conflict with zero horizontal distance); with the 999 ft zone they are separated."""
+    blocks = [dict(type="stream", id=f"s{k}", through=[0, 0], track=track, fl=350 + 10 * k, rate_per_h=12)
+              for k, track in enumerate(tracks)]
+    cfg = load_config({"name": "t", "duration_min": 20, "airspace": {}, "options": {"resolution": True},
+                       "blocks": blocks})
+    run = generate(cfg)
+    assert run.plan.notes == [] and run.warnings == []
+    assert len(run.conflicts) == 0 and run.trajectories["callsign"].nunique() == len(run.plan.flights) > 4

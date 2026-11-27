@@ -258,3 +258,45 @@ def test_exception_inside_minisky_is_a_simerror(monkeypatch):
     assert "ValueError: data must be finite" in str(e.value)
     assert "T+60" in str(e.value)
     assert str(e.value).count("\n") == 0
+
+
+def _crossing_pair(fl_other: int):
+    """Two aircraft crossing at a right angle over the centre at the same time, at FL350 and `fl_other`."""
+    w, s = destination(*CENTER, 270, 30), destination(*CENTER, 180, 30)
+    e, n = destination(*CENTER, 90, 30), destination(*CENTER, 0, 30)
+    a = Flight("XA001", "A320", 0.0, [RoutePoint(*w, fl=350, mach=0.78), RoutePoint(*e)], "a")
+    b = Flight("XB001", "A320", 0.0, [RoutePoint(*s, fl=fl_other, mach=0.78), RoutePoint(*n)], "b")
+    return [a, b]
+
+
+def test_aircraft_exactly_1000_ft_apart_are_not_a_loss_of_separation():
+    """minisky's 1000 ft protected zone counts adjacent flight levels as inside it (floating point); the
+    scenario's ZONEDH 999FT makes them separated, deterministically."""
+    plan = make_plan(_crossing_pair(360), duration_s=420)
+    assert (0.0, "ZONEDH 999FT") in to_commands(plan)
+    res = simulate(plan)
+    alt = res.trajectories.pivot(index="timestamp", columns="callsign", values="altitude").dropna()
+    assert (alt["XB001"] - alt["XA001"]).round(3).eq(1000.0).all()  # exactly 1000 ft apart, all the way
+    pos = res.trajectories.pivot(index="timestamp", columns="callsign", values=["latitude", "longitude"]).dropna()
+    closest = min(distance_nm(r["latitude"]["XA001"], r["longitude"]["XA001"],
+                              r["latitude"]["XB001"], r["longitude"]["XB001"]) for _, r in pos.iterrows())
+    assert closest < 1.0  # they pass over each other
+    assert len(res.conflicts) == 0
+
+
+def test_aircraft_900_ft_apart_are_a_loss_of_separation():
+    res = simulate(make_plan(_crossing_pair(359), duration_s=420))
+    kinds = set(res.conflicts["kind"])
+    assert kinds == {"conflict", "los"}
+    los = res.conflicts[res.conflicts["kind"] == "los"]
+    assert set(zip(los["callsign_a"], los["callsign_b"])) == {("XA001", "XB001")}
+
+
+def test_without_the_reduced_zone_height_adjacent_levels_are_reported(monkeypatch):
+    """The artefact this guards against: with minisky's default 1000 ft zone the same pair is reported (as a
+    predicted conflict here; as a loss of separation too for other level pairs)."""
+    from csgen import scenario
+
+    monkeypatch.setattr(scenario, "PROTECTED_ZONE_HEIGHT", "ZONEDH 1000FT")
+    res = simulate(make_plan(_crossing_pair(360), duration_s=420))
+    assert len(res.conflicts) > 0

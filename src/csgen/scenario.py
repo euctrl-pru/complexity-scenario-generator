@@ -19,6 +19,12 @@ _CALLSIGN = re.compile(r"[A-Z0-9]{2,8}")
 _TYPECODE = re.compile(r"[A-Z0-9]{2,4}")
 
 
+# minisky's protected zone is 5 NM and 1000 ft, and it counts aircraft exactly 1000 ft apart (two adjacent
+# flight levels) as inside it: floating point decides. A half-height of 999 ft makes that deterministic:
+# aircraft at adjacent levels are separated, anything closer than 999 ft is not.
+PROTECTED_ZONE_HEIGHT = "ZONEDH 999FT"
+
+
 def check_command(command: str) -> str:
     """`command` if it is one csgen writes: an allow-listed verb, and no line break, '>' or ';' (which
     would start another command or scenario line). ValueError otherwise."""
@@ -118,7 +124,9 @@ def _flight_commands(f: Flight, wind: Wind | None = None) -> list[tuple[float, s
 def to_commands(plan: Plan) -> list[tuple[float, str]]:
     """(time in s, command) for the whole plan, sorted by time; ties keep insertion order."""
     o = plan.options
-    cmds: list[tuple[float, str]] = [(0.0, "ASAS ON"), (0.0, "RESO MVP" if o.resolution else "RESO OFF")]
+    cmds: list[tuple[float, str]] = [
+        (0.0, "ASAS ON"), (0.0, "RESO MVP" if o.resolution else "RESO OFF"), (0.0, PROTECTED_ZONE_HEIGHT),
+    ]
     if o.wind is not None:
         lat, lon = plan.airspace.center
         cmds.append((0.0, f"WIND {lat:.5f} {lon:.5f} {o.wind.direction_deg:g} {o.wind.speed_kt:g}KT"))

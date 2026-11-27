@@ -27,10 +27,9 @@ from csgen.timing import route_times
 HOLD_OFFSET_NM = 4.0  # racetrack width: the outbound leg lies this far right of the inbound leg
 TURN_RADIUS_NM = HOLD_OFFSET_NM / 2.0
 PASSING_MACH = 0.78
-# Closest spacing of arrivals at the fix, about 6 NM at 230 kt CAS. minisky counts two aircraft exactly
-# 1000 ft apart as a loss of separation (floating point against its 1000 ft protected zone), so stacked
-# aircraft on the shared inbound and exit legs must be horizontally separated. The top of the stack
-# arrives first: at one CAS a higher aircraft is faster, so the gaps on those legs grow instead of closing.
+# Closest spacing of arrivals at the fix, about 6 NM at 230 kt CAS, so stacked aircraft are not one above
+# the other on the shared inbound and exit legs. The top of the stack arrives first: at one CAS a higher
+# aircraft is faster, so the gaps on those legs grow instead of closing.
 ARRIVAL_GAP_S = 60.0
 
 
