@@ -80,8 +80,8 @@ Rate = Annotated[float, Field(ge=0.0)]  # aircraft per hour
 class AirspaceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     center: tuple[float, float] = (50.0, 5.0)  # (lat, lon)
-    width_nm: float = Field(200.0, gt=0.0)
-    height_nm: float = Field(200.0, gt=0.0)
+    width_nm: float = Field(200.0, gt=0.0, le=3000.0)  # positions are planned on a local flat grid
+    height_nm: float = Field(200.0, gt=0.0, le=3000.0)
     fl_min: int = Field(245, ge=0)
     fl_max: int = Field(410, le=600)
 

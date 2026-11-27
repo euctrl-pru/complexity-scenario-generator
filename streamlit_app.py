@@ -269,8 +269,11 @@ def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
     keys = {key: _key(variant_config(cfg, key), cap) for key in cfg.variants}
     n = len(keys)
 
+    def cached() -> dict:
+        return {key: _cache().get(k) for key, k in keys.items()}
+
     def fill() -> dict:
-        runs = {key: _cache().get(k) for key, k in keys.items()}
+        runs = cached()  # another session may have generated them while this one waited
         if any(r is None for r in runs.values()):
             configs, plans = csrun.pair_plans(cfg, cap)
             for i, key in enumerate(configs):
@@ -281,8 +284,13 @@ def _generate_pair(cfg, cap: csrun.Cap | None, bar) -> dict:
                         min(max((i + f) / n, 0.0), 1.0), text=f"Simulating variant {key}… {(i + f) / n:.0%}"))
         return {key: r.run for key, r in runs.items()}
 
-    runs = app_view.exclusive(_generation_lock(), fill,
-                              on_wait=lambda: bar.progress(0.0, text="Another scenario is being generated, waiting…"))
+    found = cached()
+    if all(r is not None for r in found.values()):  # nothing to generate: no need to wait for the lock
+        runs = {key: r.run for key, r in found.items()}
+    else:
+        runs = app_view.exclusive(
+            _generation_lock(), fill,
+            on_wait=lambda: bar.progress(0.0, text="Another scenario is being generated, waiting…"))
     return {"keys": keys, "config": cfg, "match": csrun.match_report(runs, cfg.match)}
 
 

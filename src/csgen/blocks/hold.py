@@ -44,7 +44,7 @@ class HoldConfig(BlockBase):
     bottom_fl: int = 310
     n: int | None = Field(None, ge=1)  # None -> round(lerp(1, 6, intensity))
     leg_nm: float = 8
-    laps: int = Field(6, ge=1)
+    laps: int = Field(6, ge=1, le=100)
     cas_kt: CasKt = 230
     typecode: Typecode = "A320"  # holds 230 kt CAS up to FL360 in minisky
     radius_nm: float | None = None  # None -> default_radius_nm(leg_nm)
@@ -156,7 +156,8 @@ def build_hold(cfg: HoldConfig, ctx: Ctx) -> BlockOutput:
     }
     if cfg.passing_fl is not None:
         passing = straight_route(ctx.airspace, cfg.at, cfg.passing_track, cfg.passing_fl, PASSING_MACH, None)
-        t_pass = ref_times(cfg.passing_rate_per_h, ctx.duration_s, "even", 1, ctx.rng)
+        t_pass = ref_times(cfg.passing_rate_per_h, ctx.duration_s, "even", 1, ctx.rng,
+                           field=f"{cfg.id}.passing_rate_per_h")
         flights += flights_on_route(passing, ctx, t_pass, block_id=cfg.id, typecode=cfg.typecode)
         params.update(passing_track=cfg.passing_track, passing_fl=cfg.passing_fl,
                       passing_rate_per_h=cfg.passing_rate_per_h)

@@ -298,7 +298,8 @@ Top level: `name` (required), `seed` 0, `duration_min` 120, `intensity` none, `a
 lists, `blocks: []`, and `match: peak_count` or `interaction_pairs`), `evidence` (documentation for the
 tests), `meta` (written by bundles, ignored).
 
-`airspace`: `center` [50.0, 5.0] (lat, lon), `width_nm` 200, `height_nm` 200, `fl_min` 245, `fl_max` 410.
+`airspace`: `center` [50.0, 5.0] (lat, lon), `width_nm` 200, `height_nm` 200 (at most 3000), `fl_min` 245,
+`fl_max` 410.
 
 `options`: `resolution` false, `sim_dt_s` 5, `sample_s` 5 (a multiple of `sim_dt_s`), `start_time`
 "2026-01-01T00:00:00Z" (ISO 8601), `wind` none. `wind`: `direction_deg` 270 (blowing from), `speed_kt` none → 0–120 kt by intensity, `intensity`

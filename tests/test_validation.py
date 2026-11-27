@@ -63,6 +63,8 @@ CASES = {
     "airspace fl_min above fl_max (accepted)": (_cfg(airspace={"fl_min": 400, "fl_max": 300}), "airspace.fl_max"),
     "airspace fl_min equal to fl_max": (_cfg(airspace={"fl_min": 350, "fl_max": 350}), "airspace.fl_max"),
     "airspace centre off the globe": (_cfg(airspace={"center": [95, 5]}), "airspace.center"),
+    "airspace wider than a flat grid allows": (_cfg(airspace={"width_nm": 1e9}), "airspace.width_nm"),
+    "hold with a billion laps": (_cfg([_block("hold", laps=10**9)]), "s.laps"),
     "duration negative (accepted)": (_cfg(duration_min=-5), "duration_min"),
     "duration 0": (_cfg(duration_min=0), "duration_min"),
     "duration inf": (_cfg(duration_min=INF), "duration_min"),
@@ -95,6 +97,10 @@ COMPOSE_CASES = {
     "hold near the edge (accepted, label partly outside)": (_cfg([_block("hold", at=[98, 0])]), "s.at"),
     "hold 10 NM from the edge": (_cfg([_block("hold", at=[0, -90])]), "s.at"),
     "overtake fast not above slow": (_cfg([_block("overtake", slow_mach=0.8, fast_mach=0.8)]), "s.fast_mach"),
+    "hold passing stream of absurd size": (
+        _cfg([_block("hold", passing_track=0, passing_fl=290, passing_rate_per_h=1e9)]), "s.passing_rate_per_h"),
+    "vertical cruise stream of absurd size": (_cfg([_block("vertical", cruise_rate_per_h=1e9)]),
+                                              "s.cruise_rate_per_h"),
 }
 
 
