@@ -17,6 +17,10 @@ TRACK_DIFF_DEG = 20.0
 SPEED_DIFF_KT = 35.0
 PHASE_FPM = 500.0
 
+# The vertical bound is exclusive, with this tolerance: aircraft exactly `v_ft` apart (three flight levels at
+# the default 3000 ft) are never an interaction, whatever the floating-point noise in their altitudes.
+V_EDGE_FT = 0.5
+
 _BOOL_COLUMNS = ["horizontal", "vertical", "speed", "conflict", "los"]
 _DTYPES = {
     "callsign_a": object, "callsign_b": object,
@@ -53,7 +57,8 @@ def _sample_timestamps(ts: pd.Series, step_s: float) -> np.ndarray:
 
 def interactions(traj: pd.DataFrame, conflicts: pd.DataFrame | None = None, *,
                  h_nm: float = 20, v_ft: float = 3000, step_s: float = 30) -> pd.DataFrame:
-    """Pairs within h_nm and v_ft of each other at sample times, with their classes."""
+    """Pairs within h_nm (inclusive) and less than v_ft (exclusive, see V_EDGE_FT) of each other at sample
+    times, with their classes."""
     ts_dtype = traj["timestamp"].dtype
     if len(traj) == 0:
         return _empty(ts_dtype)
@@ -84,7 +89,7 @@ def interactions(traj: pd.DataFrame, conflicts: pd.DataFrame | None = None, *,
 
         alt = snap["altitude"].to_numpy(float)
         v_sep = np.abs(alt[i] - alt[j])
-        ok = v_sep <= v_ft
+        ok = v_sep < v_ft - V_EDGE_FT
         if not ok.any():
             continue
         i, j, v_sep = i[ok], j[ok], v_sep[ok]

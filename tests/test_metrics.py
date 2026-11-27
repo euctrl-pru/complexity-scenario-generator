@@ -143,8 +143,13 @@ def test_midpoint_values():
 def test_box_boundaries():
     assert len(interactions(pair(sep=19.9, times=(0,)))) == 1
     assert len(interactions(pair(sep=20.1, times=(0,)))) == 0
-    assert len(interactions(pair(b={"alt": 35000.0 + 3000.0}, times=(0,)))) == 1
-    assert len(interactions(pair(b={"alt": 35000.0 + 3001.0}, times=(0,)))) == 0
+    # the vertical bound is exclusive: three flight levels apart is not an interaction, whatever the rounding
+    assert len(interactions(pair(b={"alt": 35000.0 + 2999.0}, times=(0,)))) == 1
+    for alt in (3000.0, 3000.0 - 1e-9, 3000.0 + 1e-9, 2999.6, 3001.0):
+        assert len(interactions(pair(b={"alt": 35000.0 + alt}, times=(0,)))) == 0, alt
+    assert len(interactions(pair(b={"alt": 35000.0 - 2999.0}, times=(0,)))) == 1
+    assert len(interactions(pair(b={"alt": 35000.0 - 3000.0}, times=(0,)))) == 0
+    assert len(interactions(pair(b={"alt": 35000.0 + 2000.0}, times=(0,)), v_ft=2000)) == 0
 
 
 def test_north_south_pair():
