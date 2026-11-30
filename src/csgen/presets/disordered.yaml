@@ -1,0 +1,10 @@
+name: disordered
+duration_min: 120
+intensity: 0.5
+evidence: track_dispersion
+airspace: {}
+options: {}
+# Free-route traffic over the whole airspace on dense_ordered's five levels. per_h_min/max are set so that
+# at intensity 0.5 (145/h) the peak simultaneous count matches dense_ordered's at 0.5 (about 80).
+blocks:
+  - {type: disorder, id: disorder, fls: [330, 340, 350, 360, 370], per_h_min: 40, per_h_max: 250, typecode: B738, main: true}

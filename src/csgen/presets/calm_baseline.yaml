@@ -1,0 +1,9 @@
+name: calm_baseline
+duration_min: 120
+intensity: 0.5
+evidence: none
+airspace: {}
+options: {}
+blocks:
+  - {type: stream, id: south, through: [0, -30], track: 90, fl: 350, rate_per_h: 4, spacing: even, typecode: B738, main: true}
+  - {type: stream, id: north, through: [0, 30], track: 90, fl: 370, rate_per_h: 4, spacing: even, typecode: B738, main: true}

@@ -1,0 +1,15 @@
+name: narrow_corridor
+duration_min: 120
+intensity: 0.5
+evidence: n_interactions
+airspace: {}
+options: {}
+# A right-angle crossing squeezed between two blocked discs (north-west and south-east of it) that leave a
+# 20 NM gap at the crossing point: all four arms are rerouted through the gap, where the streams now meet
+# at a shallower angle. The intensity drives the crossing's rate. The arms pass 1.2 NM outside the discs
+# (inside their 5 NM margin), so no aircraft created on an arm at t=0 starts inside a closed area.
+blocks:
+  - {type: crossing, id: crossing, at: [0, 0], track: 0, angle: 90, fl: 350, radius_nm: 25, main: true}
+blocked_areas:
+  - {id: west_block, center: [-21.213, 21.213], radius_nm: 20}
+  - {id: east_block, center: [21.213, -21.213], radius_nm: 20}

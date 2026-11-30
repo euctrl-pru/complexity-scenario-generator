@@ -1,0 +1,24 @@
+name: matched_density
+duration_min: 120
+intensity: 0.5
+evidence: track_dispersion
+match: peak_count
+airspace: {}
+options: {}
+# a: dense_ordered's five parallel lanes; b: free-route traffic over the whole airspace on the same levels.
+# The disorder rates are set so the planned peak of simultaneous aircraft inside the airspace equals a's, in
+# expectation over seeds. Measured (seed 0): the peaks agree within 4% for runs of 60 to 240 min at the default
+# intensity (60 vs 61 at 120 min) and within 8% over the intensity range at 120 min; a shorter run leaves b
+# below a (18% at 40 min): the peak is the most aircraft b's random chords put in the airspace at once, and
+# a short run has fewer chances to reach it. `times: even` spreads b's times evenly, so only its geometry is
+# random and its density stays steady.
+blocks: []
+variants:
+  a:
+    - {type: stream, id: lane1, through: [0, -24], track: 90, fl: 330, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+    - {type: stream, id: lane2, through: [0, -12], track: 90, fl: 340, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+    - {type: stream, id: lane3, through: [0, 0], track: 90, fl: 350, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+    - {type: stream, id: lane4, through: [0, 12], track: 90, fl: 360, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+    - {type: stream, id: lane5, through: [0, 24], track: 90, fl: 370, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  b:
+    - {type: disorder, id: disorder, fls: [330, 340, 350, 360, 370], per_h_min: 44, per_h_max: 198, typecode: B738, times: even, main: true}

@@ -1,0 +1,12 @@
+name: wind
+duration_min: 120
+intensity: 0.5
+evidence: groundspeed_difference
+airspace: {}
+# The crossing_flows geometry under a westerly whose speed follows the intensity: a tailwind for the
+# eastbound stream, a crosswind for the southbound one. Timing is planned with the wind, so the streams
+# still meet at the crossing point.
+options:
+  wind: {direction_deg: 270, main: true}
+blocks:
+  - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 90, fl: 350, rate_per_h: 18}

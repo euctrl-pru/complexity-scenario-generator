@@ -1,0 +1,13 @@
+name: climb_through_crossing
+duration_min: 120
+intensity: 0.5
+evidence: n_horizontal
+airspace: {}
+options: {}
+# The crossing's radius follows its angle (15 NM at 90 deg). The climbers' radius_nm 20: they are within
+# 3000 ft of FL350 from 10 NM before to 10 NM after the point, plus half the 20 NM interaction distance.
+# phase_s 37: the crossing's first pair meets 37 s into the run (a meeting at t = 0 would create both
+# aircraft on one spot); the climbers' times are shifted alike, so they still pass the point with a pair.
+blocks:
+  - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 90, fl: 350, main: true}
+  - {type: vertical, id: climb, at: [0, 0], cruise_track: 90, cruise_rate_per_h: 0, cruise_fl: 350, mover_track: 45, from_fl: 290, to_fl: 390, typecode: B38M, radius_nm: 20, phase_s: 37, main: true}

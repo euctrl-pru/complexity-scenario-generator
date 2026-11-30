@@ -1,0 +1,10 @@
+name: holding_stack
+duration_min: 120
+intensity: 0.5
+evidence: share_turning
+airspace: {}
+options: {}
+# Intensity sets the number of stacked aircraft (1-6, FL310 up). The passing stream crosses the fix at
+# FL290, 2000 ft below the stack: it interacts with the stack's lower levels without losing separation.
+blocks:
+  - {type: hold, id: hold, at: [10, -10], inbound_track: 90, bottom_fl: 310, passing_track: 0, passing_fl: 290, main: true}

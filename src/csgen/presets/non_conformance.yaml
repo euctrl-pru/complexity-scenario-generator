@@ -1,0 +1,15 @@
+name: non_conformance
+duration_min: 120
+intensity: 0.5
+evidence: route_deviation_nm
+airspace: {}
+options: {}
+blocks:
+  - type: stream
+    id: deviating
+    through: [0, 0]
+    track: 90
+    fl: 350
+    rate_per_h: 12
+    modifiers: [{type: nonconformance, main: true}]
+  - {type: stream, id: calm, through: [0, 60], track: 90, fl: 350, rate_per_h: 12}

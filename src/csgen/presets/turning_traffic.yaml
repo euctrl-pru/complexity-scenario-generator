@@ -1,0 +1,16 @@
+name: turning_traffic
+duration_min: 120
+intensity: 0.5
+evidence: share_turning
+airspace: {}
+options: {}
+blocks:
+  # Turns right (away from the straight stream) at (20, 0) by up to 90 degrees.
+  - type: stream
+    id: turning
+    through: [0, 0]
+    track: 90
+    fl: 350
+    rate_per_h: 12
+    modifiers: [{type: turn, at: [20, 0], main: true}]
+  - {type: stream, id: straight, through: [0, 10], track: 90, fl: 350, rate_per_h: 12}

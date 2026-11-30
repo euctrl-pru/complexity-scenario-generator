@@ -1,0 +1,21 @@
+name: composite
+duration_min: 120
+intensity: 0.5
+evidence: n_interactions
+airspace: {}
+options: {}
+# Hotspots that appear and dissolve: a crossing (minutes 10-50), a merge (40-90) and a vertical block
+# (70-110), over a disorder region that lasts the whole run, with two calm background streams.
+# Every block's routes cross the whole airspace and so pass other blocks' hotspots; each block keeps its own
+# levels, at least 3000 ft from every other block's wherever their routes meet, so the only encounters are
+# each block's own, inside its hotspot (a pair 3000 ft apart still counts as an interaction, but its
+# midpoint lies between the two blocks' level bands, inside neither):
+#   disorder FL250-260 | crossing FL290 | merge FL320 | background FL340 (north) | vertical FL350-390
+#   (cruise FL370) | background FL380 (south, B38M: the A320 tops out near FL363)
+blocks:
+  - {type: crossing, id: crossing, at: [-50, 40], track: 90, angle: 90, fl: 290, t_start_min: 10, t_end_min: 50, main: true}
+  - {type: merge, id: merge, at: [40, -40], in_tracks: [60, 90, 120], out_track: 90, fl: 320, t_start_min: 40, t_end_min: 90, main: true}
+  - {type: vertical, id: vertical, at: [0, 50], cruise_track: 90, cruise_fl: 370, mover_track: 0, from_fl: 350, to_fl: 390, typecode: B38M, t_start_min: 70, t_end_min: 110, main: true}
+  - {type: disorder, id: disorder, center: [-50, -50], width_nm: 60, height_nm: 60, fls: [250, 260], per_h_min: 10, per_h_max: 60, main: true}
+  - {type: stream, id: north, through: [0, 85], track: 90, fl: 340, rate_per_h: 4, spacing: even, typecode: A320}
+  - {type: stream, id: south, through: [0, -90], track: 90, fl: 380, rate_per_h: 4, spacing: even, typecode: B38M}

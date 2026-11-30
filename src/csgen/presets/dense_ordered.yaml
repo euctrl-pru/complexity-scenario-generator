@@ -1,0 +1,12 @@
+name: dense_ordered
+duration_min: 120
+intensity: 0.5
+evidence: count
+airspace: {}
+options: {}
+blocks:
+  - {type: stream, id: lane1, through: [0, -24], track: 90, fl: 330, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane2, through: [0, -12], track: 90, fl: 340, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane3, through: [0, 0], track: 90, fl: 350, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane4, through: [0, 12], track: 90, fl: 360, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}
+  - {type: stream, id: lane5, through: [0, 24], track: 90, fl: 370, rate_min: 10, rate_max: 40, spacing: even, typecode: B738, label_density: true, main: true}

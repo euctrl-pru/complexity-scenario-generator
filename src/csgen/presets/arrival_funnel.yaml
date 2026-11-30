@@ -1,0 +1,21 @@
+name: arrival_funnel
+duration_min: 120
+intensity: 0.5
+evidence: n_vertical
+airspace: {}
+options: {}
+# Three arrival streams descend FL390 -> FL290 through FL340 at the fix [0, 0], on tracks 30 deg apart. One
+# departure stream crosses the funnel northbound through the same fix, climbing FL290 -> FL350 through FL320:
+# it is below the arrivals where they come in (FL390 west of the fix, 4000 ft above its FL350) and meets
+# them only around the fix, where both change level. Away from the fix no departure flies along an arrival
+# line at a level within 3000 ft of it.
+# phase_s 0/40/80/120 interleaves the four streams at the fix instead of bringing one aircraft of each
+# there at the same instant; neighbours stay >= 30 s apart up to full intensity (headway 150 s).
+# Arrivals, radius_nm 40: two arrival streams 30 deg apart are within the 20 NM interaction distance of
+# each other up to 39 NM from the fix. Departures, radius_nm 30: a departure and an arrival within 3000 ft
+# of each other are within 20 NM only inside 25 NM of the fix.
+blocks:
+  - {type: vertical, id: arr_nw, at: [0, 0], cruise_track: 120, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 120, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 40, phase_s: 0, main: true}
+  - {type: vertical, id: arr_w, at: [0, 0], cruise_track: 90, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 90, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 40, phase_s: 40, main: true}
+  - {type: vertical, id: arr_sw, at: [0, 0], cruise_track: 60, cruise_rate_per_h: 0, cruise_fl: 340, mover_track: 60, from_fl: 390, to_fl: 290, typecode: B38M, radius_nm: 40, phase_s: 80, main: true}
+  - {type: vertical, id: dep, at: [0, 0], cruise_track: 0, cruise_rate_per_h: 0, cruise_fl: 320, mover_track: 0, from_fl: 290, to_fl: 350, typecode: B38M, radius_nm: 30, phase_s: 120, main: true}

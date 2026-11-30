@@ -1,0 +1,8 @@
+name: crossing_flows
+duration_min: 120
+intensity: 0.5
+evidence: n_horizontal
+airspace: {}
+options: {}
+blocks:
+  - {type: crossing, id: crossing, at: [0, 0], track: 90, angle: 90, fl: 350, main: true}
